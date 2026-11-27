@@ -493,7 +493,9 @@ pub async fn write_text_file(path: String, content: String) -> AppResult<()> {
 /// Returns a local path for any location: FTP files are downloaded and
 /// archive members extracted into a temporary folder (viewer, editor, open).
 #[tauri::command]
-pub async fn materialize(state: State<'_, AppState>, location: Location) -> AppResult<String> {
+/// `watch`: the file is opened for editing; a remote file is uploaded back
+/// whenever the application saves it.
+pub async fn materialize(app: AppHandle, state: State<'_, AppState>, location: Location, watch: Option<bool>) -> AppResult<String> {
     match location {
         Location::Local { path } => Ok(path),
         Location::Archive { archive, inner } => blocking(move || {
@@ -508,16 +510,23 @@ pub async fn materialize(state: State<'_, AppState>, location: Location) -> AppR
         .await,
         Location::Remote { session, path } => {
             let s = state.remote.get(&session)?;
+            let registry = state.remote.clone();
             blocking(move || {
                 let name = remote::file_name(&path).to_string();
                 let dir = platform::temp_dir().join(format!("remote-{:x}", xxhash_rust::xxh3::xxh3_64(format!("{session}|{path}").as_bytes())));
                 std::fs::create_dir_all(&dir).map_err(|e| AppError::io(e, &dir))?;
                 let target = dir.join(&name);
+                // Downloading over a watched copy must not upload it back.
+                let watched = crate::remote_edit::forget(&target);
                 let mut out = std::fs::File::create(&target).map_err(|e| AppError::io(e, &target))?;
                 let fs = s.fs();
                 let mut stream = fs.reader(&path)?;
                 std::io::copy(&mut stream, &mut out).map_err(|e| AppError::io(e, &target))?;
                 stream.finish()?;
+                drop(out);
+                if watch == Some(true) || watched {
+                    crate::remote_edit::watch(&app, registry, &session, &path, &target);
+                }
                 Ok(util::path_str(&target))
             })
             .await
@@ -1079,9 +1088,12 @@ pub fn checksum_start(
 // FTP & vault
 // ---------------------------------------------------------------------------
 
+// The vault commands wait for its lock, which is held while the keychain
+// asks the user for access: never on the main thread (the app would freeze).
 #[tauri::command]
-pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
-    state.vault.status()
+pub async fn vault_status(state: State<'_, AppState>) -> AppResult<VaultStatus> {
+    let v = state.vault.clone();
+    blocking(move || Ok(v.status())).await
 }
 
 #[tauri::command]
@@ -1091,8 +1103,13 @@ pub async fn vault_unlock(state: State<'_, AppState>, password: String) -> AppRe
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, AppState>) {
-    state.vault.lock()
+pub async fn vault_lock(state: State<'_, AppState>) -> AppResult<()> {
+    let v = state.vault.clone();
+    blocking(move || {
+        v.lock();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1114,8 +1131,9 @@ pub async fn vault_set_dir(app: AppHandle, state: State<'_, AppState>, dir: Opti
 }
 
 #[tauri::command]
-pub fn vault_dir(state: State<'_, AppState>) -> String {
-    util::path_str(state.vault.path().parent().unwrap_or(std::path::Path::new("")))
+pub async fn vault_dir(state: State<'_, AppState>) -> AppResult<String> {
+    let v = state.vault.clone();
+    blocking(move || Ok(util::path_str(v.path().parent().unwrap_or(std::path::Path::new(""))))).await
 }
 
 #[derive(serde::Serialize)]

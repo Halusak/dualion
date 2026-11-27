@@ -1,6 +1,6 @@
 [package]
 name = "dualion"
-version = "0.1.5"
+version = "0.1.9"
 description = "Dualion – dvoupanelový správce souborů"
 authors = ["Haluška"]
 license = "GPL-3.0-only"
@@ -121,6 +121,8 @@ windows = { version = "0.62", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Time",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
 ] }
 
 # Dependencies are optimized even in dev builds: thumbnails, hashing and Argon2

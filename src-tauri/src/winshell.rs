@@ -159,10 +159,157 @@ pub fn drag_out(hwnd: HWND, paths: &[String]) -> AppResult<()> {
     let pidls = Pidls::parse(paths)?;
     let array = unsafe { SHCreateShellItemArrayFromIDLists(&pidls.as_const()) }.map_err(shell_err)?;
     let data: IDataObject = unsafe { array.BindToHandler(None::<&IBindCtx>, &BHID_DataObject) }.map_err(shell_err)?;
+    // Hovering a taskbar button during the drag makes Explorer bring that
+    // window to the front, but the foreground lock refuses it: the input goes
+    // to us, not to the taskbar (minimised windows are only restored, which
+    // works). Keep granting the right while the modal drag loop runs.
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, KillTimer, SetTimer, ASFW_ANY};
+    unsafe extern "system" fn allow_foreground(_: HWND, _: u32, _: usize, _: u32) {
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let timer = unsafe { SetTimer(None, 0, 100, Some(allow_foreground)) };
+    // Once another app is in front we lose that right and can no longer pass
+    // it on: Windows only flashes the button. Catch the flash and bring the
+    // window up ourselves.
+    let hook = taskbar_drag::start();
     // SHDoDragDrop supplies the drop source and the drag image (like Explorer).
-    unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK) }
-        .map_err(shell_err)?;
+    let r = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK) };
+    if let Some(h) = hook {
+        taskbar_drag::stop(h);
+    }
+    if timer != 0 {
+        let _ = unsafe { KillTimer(None, timer) };
+    }
+    r.map_err(shell_err)?;
     Ok(())
+}
+
+/// During our drag: a taskbar button that flashes under the cursor (Explorer
+/// was refused bringing its window up) gets its window brought to the front.
+mod taskbar_drag {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, SetCapture};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, FindWindowExW, FlashWindowEx,
+        GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, RegisterClassW,
+        RegisterShellHookWindow, RegisterWindowMessageW, SetForegroundWindow, ShowWindow, FLASHWINFO, FLASHW_STOP, SW_RESTORE,
+        WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    const HSHELL_FLASH: usize = 0x8006;
+
+    thread_local! {
+        static SHELLHOOK: Cell<u32> = const { Cell::new(0) };
+        /// Last window brought up, to ignore its further flashes.
+        static LAST: Cell<(isize, Option<Instant>)> = const { Cell::new((0, None)) };
+    }
+
+    /// Hidden window registered for shell hook messages (on the drag thread,
+    /// whose modal loop dispatches them).
+    pub fn start() -> Option<HWND> {
+        unsafe {
+            let inst = GetModuleHandleW(None).ok()?;
+            let class = w!("DualionDragShellHook");
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
+            // Fails harmlessly when already registered.
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class, PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst.into()), None).ok()?;
+            SHELLHOOK.with(|c| c.set(RegisterWindowMessageW(w!("SHELLHOOK"))));
+            if !RegisterShellHookWindow(hwnd).as_bool() {
+                let _ = DestroyWindow(hwnd);
+                return None;
+            }
+            Some(hwnd)
+        }
+    }
+
+    pub fn stop(hwnd: HWND) {
+        unsafe {
+            let _ = DeregisterShellHookWindow(hwnd);
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let hook = SHELLHOOK.with(|c| c.get());
+        if hook != 0 && msg == hook {
+            if wp.0 == HSHELL_FLASH {
+                on_flash(HWND(lp.0 as *mut _));
+            }
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    fn on_flash(target: HWND) {
+        if target.is_invalid() || !unsafe { IsWindow(Some(target)) }.as_bool() || !cursor_over_taskbar() {
+            return;
+        }
+        let (last, at) = LAST.with(|c| c.get());
+        if last == target.0 as isize && at.is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
+            return;
+        }
+        LAST.with(|c| c.set((target.0 as isize, Some(Instant::now()))));
+        bring_to_front(target);
+    }
+
+    fn cursor_over_taskbar() -> bool {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        let inside = |h: HWND| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(h, &mut r) }.is_ok() && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+        };
+        unsafe {
+            if let Ok(h) = FindWindowExW(None, None, w!("Shell_TrayWnd"), PCWSTR::null()) {
+                if inside(h) {
+                    return true;
+                }
+            }
+            // Taskbars on the other monitors.
+            let mut after: Option<HWND> = None;
+            while let Ok(h) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
+                if inside(h) {
+                    return true;
+                }
+                after = Some(h);
+            }
+        }
+        false
+    }
+
+    /// Brings `target` up although another app is in front: sharing input
+    /// state with the foreground thread for a moment lifts the lock.
+    fn bring_to_front(target: HWND) {
+        unsafe {
+            if IsIconic(target).as_bool() {
+                let _ = ShowWindow(target, SW_RESTORE);
+            }
+            let me = GetCurrentThreadId();
+            let fg = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            // The drag loop holds the mouse capture; attaching may move it.
+            let capture = GetCapture();
+            let attached = fg != 0 && fg != me && AttachThreadInput(me, fg, true).as_bool();
+            let _ = SetForegroundWindow(target);
+            let _ = BringWindowToTop(target);
+            if attached {
+                let _ = AttachThreadInput(me, fg, false);
+            }
+            if !capture.is_invalid() && GetCapture() != capture {
+                SetCapture(capture);
+            }
+            let fi = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: target, dwFlags: FLASHW_STOP, uCount: 0, dwTimeout: 0 };
+            let _ = FlashWindowEx(&fi);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { t } from './i18n/index.svelte';
 import { isAppError } from './state/ui.svelte';
-import type { RemoteSource } from './types';
+import type { RemoteSource, SiteSummary } from './types';
 
 /**
  * Runs `connect`; when an SSH server's key is not known yet, shows its
@@ -57,4 +57,22 @@ export async function remoteSources(): Promise<RemoteSource[]> {
 /** Starts looking for sources in the background (e.g. on startup). */
 export function warmSources() {
   void refresh();
+}
+
+let lastSites: SiteSummary[] = [];
+let sitesPending: Promise<SiteSummary[]> | null = null;
+
+/**
+ * Saved sites for the Network menu. Reading them may wait for the system
+ * keychain (macOS asks the user to allow access): the menu must not wait
+ * for that, so it gets the last known list after a short moment.
+ */
+export async function savedSites(): Promise<SiteSummary[]> {
+  sitesPending ??= api
+    .sitesList()
+    .then((list) => (lastSites = list))
+    .catch(() => lastSites)
+    .finally(() => (sitesPending = null));
+  const timeout = new Promise<null>((r) => setTimeout(() => r(null), 600));
+  return (await Promise.race([sitesPending, timeout])) ?? lastSites;
 }
