@@ -4,6 +4,7 @@
   import { t } from '../lib/i18n/index.svelte';
   import { isMac } from '../lib/platform';
   import { app } from '../lib/state/app.svelte';
+  import { settings } from '../lib/state/settings.svelte';
 
   const active = $derived(app.activeJobs);
   const progress = $derived.by(() => {
@@ -16,12 +17,14 @@
     return total > 0 ? Math.min(1, done / total) : 0;
   });
   const waiting = $derived(active.some((j) => j.status === 'waiting'));
-  const r = 9;
-  const c = 2 * Math.PI * r;
+  // Follows the toolbar's size and labels.
+  const box = $derived(settings.toolbarLarge ? 28 : 22);
+  const r = $derived(settings.toolbarLarge ? 11.5 : 9);
+  const c = $derived(2 * Math.PI * r);
 </script>
 
 <button
-  class="icon-btn jobs"
+  class="icon-btn tb jobs"
   class:on={app.showJobs}
   class:busy={active.length > 0}
   class:waiting
@@ -29,14 +32,17 @@
   onclick={() => run('jobs')}
 >
   {#if active.length}
-    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-      <circle cx="11" cy="11" {r} class="track" />
-      <circle cx="11" cy="11" {r} class="bar" stroke-dasharray={c} stroke-dashoffset={c * (1 - progress)} />
-    </svg>
-    <span class="count">{active.length}</span>
+    <span class="ring">
+      <svg width={box} height={box} viewBox="0 0 {box} {box}" aria-hidden="true">
+        <circle cx={box / 2} cy={box / 2} {r} class="track" />
+        <circle cx={box / 2} cy={box / 2} {r} class="bar" stroke-dasharray={c} stroke-dashoffset={c * (1 - progress)} />
+      </svg>
+      <span class="count" class:large={settings.toolbarLarge}>{active.length}</span>
+    </span>
   {:else}
-    <Layers size={isMac ? 17 : 16} strokeWidth={isMac ? 1.75 : 1.5} />
+    <Layers size={(isMac ? 17 : 16) + (settings.toolbarLarge ? 5 : 0)} strokeWidth={settings.toolbarLarge ? (isMac ? 1.9 : 1.75) : isMac ? 1.75 : 1.5} />
   {/if}
+  {#if settings.toolbarLabels}<span class="cap">{t('tb.jobs')}</span>{/if}
 </button>
 
 <style>
@@ -61,10 +67,19 @@
   .waiting .bar {
     stroke: var(--warn);
   }
+  .ring {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   .count {
     position: absolute;
     font-size: 9px;
     font-weight: 700;
     color: var(--text);
+  }
+  .count.large {
+    font-size: 11px;
   }
 </style>

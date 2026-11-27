@@ -30,6 +30,7 @@ mod tags;
 mod thumbs;
 mod util;
 mod tcimport;
+mod update;
 mod vault;
 mod viewer;
 mod watcher;
@@ -164,6 +165,8 @@ pub fn run() {
                     keep.keepalive();
                 })?;
 
+            #[cfg(target_os = "macos")]
+            platform::watch_side_buttons(handle.clone());
             #[cfg(debug_assertions)]
             devtools::start(handle.clone());
 
@@ -231,6 +234,8 @@ pub fn run() {
             commands::show_properties,
             commands::list_dir,
             commands::volumes,
+            commands::system_dark,
+            commands::check_update,
             commands::set_attrs,
             commands::space,
             commands::dir_size,

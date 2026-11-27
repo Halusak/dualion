@@ -23,7 +23,7 @@ import DuplicatesDialog from '../components/dialogs/DuplicatesDialog.svelte';
 import { ensureArchiveAccess, mount } from './archives';
 import { renameGroup } from './groups';
 import { pushHistory } from './state/history.svelte';
-import { F, type AppError, type Entry, type RemoteSource, type JobRequest, type Location, type SortKey, type ViewMode } from './types';
+import { F, type AppError, type Entry, type RemoteSource, type JobRequest, type Location, type SearchHit, type SearchParams, type SortKey, type ViewMode } from './types';
 
 import AboutDialog from '../components/dialogs/AboutDialog.svelte';
 import AttrsDialog, { type AttrTarget } from '../components/dialogs/AttrsDialog.svelte';
@@ -701,6 +701,83 @@ export function rescanIndex() {
   toast(t('find.rescanning'));
 }
 
+/**
+ * Branch view (Ctrl+B, like Total Commander): all files of the folder and its
+ * subfolders in one list, with the folder of each in the Folder column.
+ * `selectedOnly`: only the marked folders (Ctrl+Shift+B). Again returns to the folder.
+ */
+export async function branchView(selectedOnly = false) {
+  const tab = app.panel;
+  if (tab.location.kind === 'search' && tab.location.id.startsWith('branch:')) return void tab.back();
+  if (tab.location.kind !== 'local') return toast(t('misc.notLocal'));
+  const base = tab.location.path;
+  const roots = selectedOnly
+    ? tab.targets().filter((e) => e.isDir && !(e.flags & F.UP)).map((e) => joinLocal(base, e.name))
+    : [base];
+  if (!roots.length) return nothing();
+  const limit = 200_000;
+  const params: SearchParams = {
+    roots,
+    name: '',
+    nameRegex: false,
+    nameCase: false,
+    text: '',
+    textRegex: false,
+    textCase: false,
+    textWord: false,
+    textNot: false,
+    encoding: 'auto',
+    binary: false,
+    minSize: null,
+    maxSize: null,
+    newerThan: null,
+    olderThan: null,
+    maxDepth: null,
+    hidden: settings.showHidden,
+    followLinks: false,
+    gitignore: false,
+    excludeDirs: '',
+    kind: 'files',
+    maxResults: limit,
+  };
+  const hits: SearchHit[] = [];
+  tab.loading = true;
+  // Navigating elsewhere meanwhile cancels it.
+  const token = tab.location;
+  try {
+    const done = await new Promise<{ truncated: boolean }>((resolve, reject) => {
+      let op: number | null = null;
+      const watch = setInterval(() => {
+        if (tab.location !== token && op !== null) {
+          void api.cancelOp(op);
+          clearInterval(watch);
+        }
+      }, 200);
+      api
+        .searchStart(params, (ev) => {
+          if (ev.type === 'hits') hits.push(...ev.items);
+          else if (ev.type === 'done') {
+            clearInterval(watch);
+            resolve({ truncated: ev.truncated || (ev.cancelled && tab.location === token) });
+          }
+        })
+        .then((id) => (op = id))
+        .catch((e) => {
+          clearInterval(watch);
+          reject(e);
+        });
+    });
+    if (tab.location !== token) return;
+    const label = t('branch.label', { name: baseName(base) || base });
+    tab.showSearch(`branch:${base}:${Date.now()}`, label, hits, true, [base]);
+    if (done.truncated) toast(t('branch.truncated', { n: limit.toLocaleString(localeTag()) }), 'info', 6000);
+  } catch (e) {
+    showError(e);
+  } finally {
+    tab.loading = false;
+  }
+}
+
 export async function search() {
   const tab = app.panel;
   const root = tab.location.kind === 'local' ? tab.location.path : app.info.home;
@@ -819,7 +896,14 @@ export function compareDirs() {
 }
 
 export async function settingsDialog(section?: string) {
-  await openDialog(SettingsDialog, section ? { section } : {});
+  // Settings stay open beside the panels: a second request only brings them back.
+  const open = document.querySelector<HTMLElement>('[data-dialog="settings"]');
+  if (open) {
+    open.focus();
+    if (section) open.dispatchEvent(new CustomEvent('settings-section', { detail: section }));
+    return;
+  }
+  await openDialog(SettingsDialog, section ? { section } : {}, { modeless: true });
 }
 
 export function openDiscord() {

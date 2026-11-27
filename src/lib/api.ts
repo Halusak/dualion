@@ -100,6 +100,8 @@ export const api = {
   writeTextFile: (path: string, content: string) => invoke<void>('write_text_file', { path, content }),
   /** `watch`: opened for editing, a remote file is uploaded back when saved. */
   materialize: (location: BackendLocation, watch = false) => invoke<string>('materialize', { location, watch }),
+  checkUpdate: () => invoke<UpdateInfo>('check_update'),
+  systemDark: () => invoke<boolean | null>('system_dark'),
   setAttrs: (paths: string[], files: AttrChange | null, dirs: AttrChange | null, recursive: boolean) =>
     invoke<void>('set_attrs', { paths, files, dirs, recursive }),
 
@@ -196,4 +198,12 @@ export const api = {
 export interface AttrChange {
   set: number;
   clear: number;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  available: boolean;
+  url: string;
+  notes: string;
 }

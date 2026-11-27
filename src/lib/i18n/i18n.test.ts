@@ -2,7 +2,17 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { cs } from './cs';
+import { de } from './de';
 import { en } from './en';
+import { es } from './es';
+import { fr } from './fr';
+import { it as itDict } from './it';
+import { pl } from './pl';
+import { pt } from './pt';
+import { sk } from './sk';
+import { uk } from './uk';
+
+const all: Record<string, Record<string, string>> = { cs, sk, pl, de, it: itDict, es, fr, pt, uk };
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((f) => {
@@ -16,9 +26,19 @@ const has = (dict: Record<string, string>, key: string) =>
   key in dict || Object.keys(dict).some((k) => k.startsWith(`${key}_`));
 
 describe('translations', () => {
-  it('Czech covers every English key', () => {
-    const missing = Object.keys(en).filter((k) => !(k in cs));
-    expect(missing).toEqual([]);
+  it('every language covers every English key', () => {
+    for (const [lang, dict] of Object.entries(all)) {
+      const missing = Object.keys(en).filter((k) => !(k in dict));
+      expect(missing, lang).toEqual([]);
+    }
+  });
+
+  it('no language has keys English does not know', () => {
+    const base = (k: string) => k.replace(/_(zero|one|two|few|many|other)$/, '');
+    const known = new Set(Object.keys(en).map(base));
+    for (const [lang, dict] of Object.entries(all)) {
+      expect(Object.keys(dict).filter((k) => !known.has(base(k))), lang).toEqual([]);
+    }
   });
 
   it('every literal key used in the UI exists in both languages', () => {
@@ -34,8 +54,15 @@ describe('translations', () => {
   });
 
   it('placeholders match between languages', () => {
-    const params = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
-    const mismatched = Object.keys(en).filter((k) => params(en[k as keyof typeof en]) !== params(cs[k]));
-    expect(mismatched).toEqual([]);
+    // {count} may be left out of plural forms ("one file").
+    const params = (s: string) => [...new Set([...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].filter((p) => p !== 'count').sort().join(',');
+    const base = (k: string) => k.replace(/_(zero|one|two|few|many|other)$/, '');
+    for (const [lang, dict] of Object.entries(all)) {
+      const mismatched = Object.keys(dict).filter((k) => {
+        const ref = (en as Record<string, string>)[k] ?? (en as Record<string, string>)[`${base(k)}_other`];
+        return ref !== undefined && params(ref) !== params(dict[k]);
+      });
+      expect(mismatched, lang).toEqual([]);
+    }
   });
 });

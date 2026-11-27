@@ -3,10 +3,11 @@
   import { open as openNative } from '@tauri-apps/plugin-dialog';
   import { api } from '../../lib/api';
   import { DATE_PATTERNS, formatPattern } from '../../lib/format';
-  import { localeTag, t } from '../../lib/i18n/index.svelte';
+  import { LANGUAGES, localeTag, t } from '../../lib/i18n/index.svelte';
   import { index } from '../../lib/state/index.svelte';
   import { showError, toast } from '../../lib/state/ui.svelte';
   import { isMac, isWindows } from '../../lib/platform';
+  import { checkForUpdate } from '../../lib/update';
   import { app } from '../../lib/state/app.svelte';
   import { settings } from '../../lib/state/settings.svelte';
   import AboutContent from '../AboutContent.svelte';
@@ -19,6 +20,16 @@
 
   // svelte-ignore state_referenced_locally
   let section = $state<Section>(initial);
+  // Asked for another section while already open (e.g. Help → Donate).
+  $effect(() => {
+    const el = document.querySelector('[data-dialog="settings"]');
+    const go = (e: Event) => {
+      const s = (e as CustomEvent<string>).detail as Section;
+      if (sections.includes(s)) section = s;
+    };
+    el?.addEventListener('settings-section', go);
+    return () => el?.removeEventListener('settings-section', go);
+  });
   const sections: Section[] = ['general', 'appearance', 'panels', 'operations', 'search', 'rules', 'shortcuts', 'tools', 'ftp', 'aboutSection'];
   const ix = $derived(index.status);
   const locale = $derived(localeTag());
@@ -94,7 +105,7 @@
   }
 </script>
 
-<Modal title={t('settings.title')} width={760} onclose={() => close(null)}>
+<Modal title={t('settings.title')} width={760} modeless name="settings" onclose={() => close(null)}>
   <div class="settings">
     <nav>
       {#each sections as s (s)}
@@ -108,11 +119,14 @@
           <span>{t('settings.language')}</span>
           <select class="input" bind:value={settings.lang}>
             <option value="auto">{t('settings.languageAuto')}</option>
-            <option value="cs">Čeština</option>
-            <option value="en">English</option>
+            {#each LANGUAGES as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
           </select>
         </label>
         <label class="check"><input type="checkbox" bind:checked={settings.restoreSession} /> {t('settings.restoreSession')}</label>
+        <div class="check-row">
+          <label class="check"><input type="checkbox" bind:checked={settings.checkUpdates} /> {t('settings.checkUpdates')}</label>
+          <button class="btn small" onclick={() => checkForUpdate(true)}>{t('cmd.checkUpdate')}</button>
+        </div>
         <label class="row">
           <span>{t('settings.typeAhead')}</span>
           <select class="input" bind:value={settings.typeAhead}>
@@ -141,9 +155,18 @@
           <span>{t('settings.fontSize')}</span>
           <select class="input" bind:value={settings.fontSize}>
             <option value={0}>{t('auto')}</option>
-            {#each [11, 12, 13, 14, 15] as s (s)}<option value={s}>{s} px</option>{/each}
+            {#each [11, 12, 13, 14, 15, 16, 17, 18, 20] as s (s)}<option value={s}>{s} px</option>{/each}
           </select>
         </label>
+        <label class="row">
+          <span>{t('settings.uiScale')}</span>
+          <select class="input" bind:value={settings.uiScale}>
+            {#each [90, 100, 110, 125, 150, 175, 200] as s (s)}<option value={s}>{s} %</option>{/each}
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" bind:checked={settings.toolbarLarge} /> {t('settings.toolbarLarge')}</label>
+        <label class="check"><input type="checkbox" bind:checked={settings.toolbarLabels} /> {t('settings.toolbarLabels')}</label>
+        <label class="check"><input type="checkbox" bind:checked={settings.toolbarColors} /> {t('settings.toolbarColors')}</label>
         <label class="row">
           <span>{t('settings.sizeFormat')}</span>
           <select class="input" bind:value={settings.sizeFormat}>
@@ -320,6 +343,11 @@
 </Modal>
 
 <style>
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
   .check.sub {
     margin-left: 22px;
   }

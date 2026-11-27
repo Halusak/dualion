@@ -1,3 +1,4 @@
+import type { Lang } from '../i18n/index.svelte';
 import type { SizeFormat } from '../format';
 import type { Location, Rule, SortKey, ViewMode } from '../types';
 
@@ -7,10 +8,19 @@ export interface HotlistItem {
 }
 
 export interface Settings {
-  lang: 'auto' | 'cs' | 'en';
+  lang: 'auto' | Lang;
   theme: 'system' | 'light' | 'dark';
   density: 'compact' | 'normal' | 'comfortable';
   fontSize: number;
+  /** Size of the whole interface in percent (web view zoom). */
+  uiScale: number;
+  /** Look for a new version after start. */
+  checkUpdates: boolean;
+  /** A version the user chose not to be told about again. */
+  skipVersion: string;
+  toolbarLabels: boolean;
+  toolbarColors: boolean;
+  toolbarLarge: boolean;
   showHidden: boolean;
   showUp: boolean;
   /** Show the tab bar even with a single tab. */
@@ -84,6 +94,12 @@ export const defaultSettings = (): Settings => ({
   theme: 'system',
   density: 'normal',
   fontSize: 0,
+  uiScale: 100,
+  checkUpdates: true,
+  skipVersion: '',
+  toolbarLabels: false,
+  toolbarColors: false,
+  toolbarLarge: false,
   showHidden: false,
   showUp: true,
   alwaysShowTabs: true,

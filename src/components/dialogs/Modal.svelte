@@ -10,6 +10,8 @@
     footer,
     fill = false,
     onkey,
+    modeless = false,
+    name,
   }: {
     title?: string;
     width?: number;
@@ -21,7 +23,34 @@
     fill?: boolean;
     /** Dialog's own keys (F2 in Copy, F3 in the viewer); preventDefault() to consume. */
     onkey?: (e: KeyboardEvent) => void;
+    /** The window behind stays usable (no backdrop catching clicks). */
+    modeless?: boolean;
+    /** Identifies the dialog (data-dialog) so it can be found again. */
+    name?: string;
   } = $props();
+
+  // Dragging by the title moves the dialog.
+  let dx = $state(0);
+  let dy = $state(0);
+  function startDrag(e: PointerEvent) {
+    if (fill || e.button !== 0) return;
+    e.preventDefault();
+    const sx = e.clientX - dx;
+    const sy = e.clientY - dy;
+    const r = dialog.getBoundingClientRect();
+    const base = { left: r.left - dx, top: r.top - dy, w: r.width };
+    const move = (ev: PointerEvent) => {
+      // Keep at least part of the dialog (its title) inside the window.
+      dx = Math.min(Math.max(ev.clientX - sx, 80 - base.left - base.w), window.innerWidth - 80 - base.left);
+      dy = Math.min(Math.max(ev.clientY - sy, -base.top), window.innerHeight - 40 - base.top);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
 
   let dialog: HTMLDivElement;
 
@@ -29,6 +58,8 @@
     // When the focused control disappears (content re-rendered), focus falls to
     // <body> and keys would go nowhere: keep Esc working and refocus the dialog.
     const stray = (e: KeyboardEvent) => {
+      // A modeless dialog leaves keys outside it to the window.
+      if (modeless) return;
       const a = document.activeElement;
       if (a && a !== document.body && a !== document.documentElement) return;
       const backs = document.querySelectorAll('.backdrop');
@@ -88,21 +119,23 @@
   }
 </script>
 
-<div class="backdrop" class:fill>
+<div class="backdrop" class:fill class:modeless>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     class="dialog"
     class:fill
     role="dialog"
-    aria-modal="true"
+    aria-modal={!modeless}
     aria-label={title}
     tabindex="-1"
     bind:this={dialog}
-    style={fill ? '' : `width: min(${width}px, calc(100vw - 32px))`}
+    data-dialog={name}
+    style={fill ? '' : `width: min(${width}px, calc(100vw - 32px)); translate: ${dx}px ${dy}px`}
     onkeydown={onKey}
   >
     {#if title}
-      <h2>{title}</h2>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <h2 class:drag={!fill} onpointerdown={startDrag}>{title}</h2>
     {/if}
     <div class="content">
       {@render children()}
@@ -125,6 +158,22 @@
   }
   :global(:root[data-theme='dark']) .backdrop {
     background: rgba(0, 0, 0, 0.22);
+  }
+  .backdrop.modeless,
+  :global(:root[data-theme='dark']) .backdrop.modeless,
+  :global(:root[data-platform='windows']) .backdrop.modeless {
+    background: transparent;
+    pointer-events: none;
+    /* Below dialogs that block the window (opened from it or from the panels). */
+    z-index: 59;
+  }
+  .modeless .dialog {
+    pointer-events: auto;
+  }
+  h2.drag {
+    cursor: default;
+    -webkit-user-select: none;
+    user-select: none;
   }
   .dialog {
     margin-top: 44px;

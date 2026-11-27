@@ -67,6 +67,19 @@ pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// The latest Dualion release on GitHub compared with this version.
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> AppResult<crate::update::UpdateInfo> {
+    let current = app.package_info().version.to_string();
+    blocking(move || crate::update::check(&current)).await
+}
+
+/// Dark desktop theme (Linux; None elsewhere, where the web view knows).
+#[tauri::command]
+pub async fn system_dark() -> AppResult<Option<bool>> {
+    blocking(|| Ok(platform::prefers_dark())).await
+}
+
 #[tauri::command]
 pub fn set_menu(app: AppHandle, spec: Vec<MenuNode>) -> AppResult<()> {
     let menu = crate::menu::build(&app, &spec)?;
