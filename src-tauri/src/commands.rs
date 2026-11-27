@@ -1088,9 +1088,12 @@ pub fn checksum_start(
 // FTP & vault
 // ---------------------------------------------------------------------------
 
+// The vault commands wait for its lock, which is held while the keychain
+// asks the user for access: never on the main thread (the app would freeze).
 #[tauri::command]
-pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
-    state.vault.status()
+pub async fn vault_status(state: State<'_, AppState>) -> AppResult<VaultStatus> {
+    let v = state.vault.clone();
+    blocking(move || Ok(v.status())).await
 }
 
 #[tauri::command]
@@ -1100,8 +1103,13 @@ pub async fn vault_unlock(state: State<'_, AppState>, password: String) -> AppRe
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, AppState>) {
-    state.vault.lock()
+pub async fn vault_lock(state: State<'_, AppState>) -> AppResult<()> {
+    let v = state.vault.clone();
+    blocking(move || {
+        v.lock();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1123,8 +1131,9 @@ pub async fn vault_set_dir(app: AppHandle, state: State<'_, AppState>, dir: Opti
 }
 
 #[tauri::command]
-pub fn vault_dir(state: State<'_, AppState>) -> String {
-    util::path_str(state.vault.path().parent().unwrap_or(std::path::Path::new("")))
+pub async fn vault_dir(state: State<'_, AppState>) -> AppResult<String> {
+    let v = state.vault.clone();
+    blocking(move || Ok(util::path_str(v.path().parent().unwrap_or(std::path::Path::new(""))))).await
 }
 
 #[derive(serde::Serialize)]

@@ -211,23 +211,49 @@ pub fn is_same_or_inside(child: &Path, ancestor: &Path) -> bool {
 
 /// Converts a naive local date-time (as stored in ZIP archives) to epoch ms.
 pub fn local_naive_to_ms(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> i64 {
+    let utc = days_from_civil(year, month, day) * 86_400_000 + (hour as i64 * 3600 + min as i64 * 60 + sec as i64) * 1000;
     #[cfg(unix)]
     {
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        tm.tm_year = year - 1900;
-        tm.tm_mon = month as i32 - 1;
-        tm.tm_mday = day as i32;
-        tm.tm_hour = hour as i32;
-        tm.tm_min = min as i32;
-        tm.tm_sec = sec as i32;
-        tm.tm_isdst = -1;
-        let t = unsafe { libc::mktime(&mut tm) };
-        if t != -1 {
-            return t as i64 * 1000;
+        // mktime is slow (archives call this for every member): the offset
+        // from UTC only changes on whole hours, so remember it per hour.
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        type Hour = (i32, u32, u32, u32);
+        thread_local! {
+            static OFFSETS: RefCell<HashMap<Hour, Option<i64>>> = RefCell::new(HashMap::new());
+        }
+        let key = (year, month, day, hour);
+        let off = OFFSETS.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(o) = c.get(&key) {
+                return *o;
+            }
+            if c.len() > 50_000 {
+                c.clear();
+            }
+            let o = mktime_ms(year, month, day, hour, 0, 0).map(|t| t - (utc - (min as i64 * 60 + sec as i64) * 1000));
+            c.insert(key, o);
+            o
+        });
+        if let Some(o) = off {
+            return utc + o;
         }
     }
-    days_from_civil(year, month, day) * 86_400_000
-        + (hour as i64 * 3600 + min as i64 * 60 + sec as i64) * 1000
+    utc
+}
+
+#[cfg(unix)]
+fn mktime_ms(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> Option<i64> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month as i32 - 1;
+    tm.tm_mday = day as i32;
+    tm.tm_hour = hour as i32;
+    tm.tm_min = min as i32;
+    tm.tm_sec = sec as i32;
+    tm.tm_isdst = -1;
+    let t = unsafe { libc::mktime(&mut tm) };
+    (t != -1).then_some(t as i64 * 1000)
 }
 
 /// Epoch ms -> UTC (year, month, day, hour, minute, second).
