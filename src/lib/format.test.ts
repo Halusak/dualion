@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDate, formatPattern } from './format';
+import { formatAttrs, formatDate, formatPattern } from './format';
 import { settings } from './state/settings.svelte';
 
 const t = new Date(2026, 9, 21, 18, 48, 5).getTime();
@@ -24,5 +24,15 @@ describe('formatPattern', () => {
     settings.dateFormat = 'auto';
     expect(formatDate(t, 'cs-CZ')).not.toBe('2026-10-21 18:48');
     expect(formatDate(0, 'cs-CZ')).toBe('');
+  });
+});
+
+describe('formatAttrs', () => {
+  it('shows letters or numbers', () => {
+    expect(formatAttrs(0o100644, false)).toBe('rw-r--r--');
+    expect(formatAttrs(0o100644, false, true)).toBe('644');
+    expect(formatAttrs(0o104755, false, true)).toBe('4755');
+    expect(formatAttrs(0x21, true)).toBe('r--a');
+    expect(formatAttrs(0x21, true, true)).toBe('0x21');
   });
 });

@@ -59,6 +59,7 @@ export const commands: Command[] = [
   { id: 'pack', label: 'cmd.pack', run: A.pack, keys: ['Alt+F5'] },
   { id: 'unpack', label: 'cmd.unpack', run: A.unpack, keys: ['Alt+F9'] },
   { id: 'checksum', label: 'cmd.checksum', run: A.checksums },
+  { id: 'attrs', label: isWindows ? 'cmd.attrsWin' : 'cmd.attrs', run: A.changeAttrs },
   { id: 'symlink', label: 'cmd.symlink', run: A.createLink, keys: ['Mod+Alt+L'] },
   { id: 'showPackage', label: 'cmd.showPackage', run: A.showPackageContents },
 
@@ -389,6 +390,7 @@ export function buildMenu(): MenuNode[] {
       item('unpack'),
       item('mountImage'),
       item('checksum'),
+      item('attrs'),
       item('symlink'),
       sep,
       item('properties'),

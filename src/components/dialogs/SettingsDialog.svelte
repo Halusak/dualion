@@ -186,6 +186,7 @@
           </select>
         </label>
         <label class="check"><input type="checkbox" bind:checked={settings.showAttrs} /> {t('col.attrs')}</label>
+        <label class="check sub"><input type="checkbox" bind:checked={settings.attrsNumeric} disabled={!settings.showAttrs} /> {t(isWindows ? 'settings.attrsNumericWin' : 'settings.attrsNumeric')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.syncColumns} /> {t('settings.syncColumns')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.unmarkOnTabSwitch} /> {t('settings.unmarkOnTabSwitch')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.unmarkAfterDrop} /> {t('settings.unmarkAfterDrop')}</label>
@@ -319,6 +320,9 @@
 </Modal>
 
 <style>
+  .check.sub {
+    margin-left: 22px;
+  }
   .settings {
     display: grid;
     grid-template-columns: 170px 1fr;

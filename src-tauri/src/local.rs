@@ -653,9 +653,124 @@ pub fn create_link(target: &str, link_dir: &str, link_name: &str, hard: bool) ->
     }
 }
 
+// ---------------------------------------------------------------------------
+// Attributes
+// ---------------------------------------------------------------------------
+
+/// Windows attributes the user may change: read-only, hidden, system, archive.
+#[cfg(windows)]
+const WIN_ATTRS: u32 = 0x1 | 0x2 | 0x4 | 0x20;
+
+/// Bits to set and to clear: Unix permission bits or Windows attributes.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct AttrChange {
+    pub set: u32,
+    pub clear: u32,
+}
+
+/// Changes attributes of `paths`: `files` applies to files, `dirs` to
+/// folders (None leaves them as they are); `recursive` also goes through
+/// everything inside the folders. Returns how many items could not be
+/// changed and the first error.
+pub fn set_attrs(paths: &[String], files: Option<AttrChange>, dirs: Option<AttrChange>, recursive: bool) -> (usize, Option<AppError>) {
+    let mut failed = 0;
+    let mut first = None;
+    for p in paths {
+        attrs_tree(Path::new(p), files, dirs, recursive, &mut failed, &mut first);
+    }
+    (failed, first)
+}
+
+fn attrs_tree(path: &Path, files: Option<AttrChange>, dirs: Option<AttrChange>, recursive: bool, failed: &mut usize, first: &mut Option<AppError>) {
+    let mut fail = |e: AppError| {
+        *failed += 1;
+        first.get_or_insert(e);
+    };
+    // Links are neither changed nor followed.
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => return,
+        Ok(m) => m,
+        Err(e) => return fail(AppError::io(e, path)),
+    };
+    let is_dir = meta.is_dir();
+    if let Some(c) = if is_dir { dirs } else { files } {
+        if let Err(e) = set_attrs_one(path, c.set, c.clear) {
+            fail(e);
+        }
+    }
+    if !recursive || !is_dir {
+        return;
+    }
+    match fs::read_dir(path) {
+        Ok(rd) => {
+            for e in rd.flatten() {
+                attrs_tree(&e.path(), files, dirs, true, failed, first);
+            }
+        }
+        Err(e) => fail(AppError::io(e, path)),
+    }
+}
+
+#[cfg(unix)]
+fn set_attrs_one(path: &Path, set: u32, clear: u32) -> AppResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::symlink_metadata(path).map_err(|e| AppError::io(e, path))?;
+    // A link's own mode cannot be changed (and following it would change its target).
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode() & 0o7777;
+    let new = (mode & !clear) | (set & 0o7777);
+    if new != mode {
+        fs::set_permissions(path, fs::Permissions::from_mode(new)).map_err(|e| AppError::io(e, path))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_attrs_one(path: &Path, set: u32, clear: u32) -> AppResult<()> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES};
+    let name = HSTRING::from(path.as_os_str());
+    let a = unsafe { GetFileAttributesW(&name) };
+    if a == INVALID_FILE_ATTRIBUTES {
+        return Err(AppError::io(std::io::Error::last_os_error(), path));
+    }
+    let new = (a & !(clear & WIN_ATTRS)) | (set & WIN_ATTRS);
+    if new != a {
+        // Only the changeable bits may be passed (others, e.g. "directory", are rejected).
+        let pass = new & (WIN_ATTRS | 0x80 | 0x100 | 0x2000);
+        unsafe { SetFileAttributesW(&name, FILE_FLAGS_AND_ATTRIBUTES(if pass == 0 { 0x80 } else { pass })) }
+            .map_err(|e| AppError::io(std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF), path))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sets_permissions_of_files_and_folders_apart() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dualion-attrs-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/a.txt"), "x").unwrap();
+        fs::set_permissions(dir.join("sub/a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(dir.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
+        let p = dir.to_string_lossy().into_owned();
+        let mode = |q: &str| fs::metadata(dir.join(q)).unwrap().permissions().mode() & 0o777;
+        // chmod: folders 755, files 644, everything inside.
+        let files = AttrChange { set: 0o644, clear: 0o777 & !0o644 };
+        let dirs = AttrChange { set: 0o755, clear: 0o777 & !0o755 };
+        assert_eq!(set_attrs(std::slice::from_ref(&p), Some(files), Some(dirs), true).0, 0);
+        assert_eq!((mode(""), mode("sub"), mode("sub/a.txt")), (0o755, 0o755, 0o644));
+        // Not recursive: only the selected folder; files untouched.
+        set_attrs(&[p], Some(AttrChange { set: 0o002, clear: 0 }), Some(AttrChange { set: 0, clear: 0o055 }), false);
+        assert_eq!((mode(""), mode("sub"), mode("sub/a.txt")), (0o700, 0o755, 0o644));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn lists_and_flags() {

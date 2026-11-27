@@ -497,8 +497,37 @@ pub fn list_archive(archive: &str, inner: &str) -> AppResult<Listing> {
             }
         }
     }
+    let parent = if inner.is_empty() {
+        match nested_in(archive) {
+            // An archive opened from inside another one: back to its folder there.
+            Some((outer, member)) => Some(Location::Archive { archive: outer, inner: member.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() }),
+            None => Path::new(archive).parent().map(|p| Location::local(path_str(p))),
+        }
+    } else {
+        let p = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
+        Some(Location::Archive { archive: archive.to_string(), inner: p })
+    };
+    let (crumbs, shown) = archive_crumbs(archive, inner);
+    Ok(Listing {
+        location: Location::Archive { archive: archive.to_string(), inner: inner.to_string() },
+        display_path: shown,
+        parent,
+        crumbs,
+        entries: children.into_values().collect(),
+    })
+}
+
+/// Breadcrumbs and the shown path of a folder in an archive; an archive
+/// inside another one continues the outer archive's crumbs.
+fn archive_crumbs(archive: &str, inner: &str) -> (Vec<Crumb>, String) {
     let archive_name = Path::new(archive).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut crumbs = crate::local::local_crumbs(Path::new(archive).parent().unwrap_or(Path::new("/")));
+    let (mut crumbs, mut shown) = match nested_in(archive) {
+        Some((outer, member)) => {
+            let (c, s) = archive_crumbs(&outer, member.rsplit_once('/').map_or("", |(d, _)| d));
+            (c, format!("{}/{archive_name}", s.trim_end_matches('/')))
+        }
+        None => (crate::local::local_crumbs(Path::new(archive).parent().unwrap_or(Path::new("/"))), archive.to_string()),
+    };
     crumbs.push(Crumb { label: archive_name, icon: "archive", location: Location::Archive { archive: archive.to_string(), inner: String::new() } });
     let mut acc = String::new();
     for part in inner.split('/').filter(|s| !s.is_empty()) {
@@ -508,19 +537,57 @@ pub fn list_archive(archive: &str, inner: &str) -> AppResult<Listing> {
         acc.push_str(part);
         crumbs.push(Crumb { label: part.to_string(), icon: "folder", location: Location::Archive { archive: archive.to_string(), inner: acc.clone() } });
     }
-    let parent = if inner.is_empty() {
-        Path::new(archive).parent().map(|p| Location::local(path_str(p)))
-    } else {
-        let p = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
-        Some(Location::Archive { archive: archive.to_string(), inner: p })
-    };
-    Ok(Listing {
-        location: Location::Archive { archive: archive.to_string(), inner: inner.to_string() },
-        display_path: if inner.is_empty() { archive.to_string() } else { format!("{archive}/{inner}") },
-        parent,
-        crumbs,
-        entries: children.into_values().collect(),
-    })
+    if !inner.is_empty() {
+        shown = format!("{shown}/{inner}");
+    }
+    (crumbs, shown)
+}
+
+// ---------------------------------------------------------------- archives in archives
+
+/// Archives extracted from other archives: temporary copy → (outer archive, member).
+static NESTED: LazyLock<Mutex<HashMap<String, (String, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn nested_in(archive: &str) -> Option<(String, String)> {
+    NESTED.lock().get(archive).cloned()
+}
+
+/// Extracts an archive stored in `archive` at `inner` to a temporary file
+/// (reused while unchanged) so it can be browsed like any other archive.
+pub fn open_nested(archive: &str, inner: &str) -> AppResult<String> {
+    let inner = inner.trim_matches('/');
+    let entry = index(archive)?.iter().find(|e| e.path == inner && !e.is_dir).cloned().ok_or_else(|| AppError::new(ErrorCode::NotFound, "Not found in archive"))?;
+    let (key, _) = index_key(archive)?;
+    let tag = xxhash_rust::xxh3::xxh3_64(format!("{}|{}|{}|{inner}", key.0, key.1, key.2).as_bytes());
+    let dir = crate::platform::temp_dir().join(format!("nested-{tag:x}"));
+    let name = inner.rsplit('/').next().unwrap_or(inner);
+    let target = dir.join(name);
+    // A complete earlier copy is reused (size known for all formats but single gz files).
+    let ready = fs::metadata(&target).is_ok_and(|m| entry.size > 0 && m.len() == entry.size);
+    if !ready {
+        fs::create_dir_all(&dir).map_err(|e| AppError::io(e, &dir))?;
+        let part = dir.join(format!("{name}.part"));
+        let mut out = File::create(&part).map_err(|e| AppError::io(e, &part))?;
+        let found = std::cell::Cell::new(false);
+        walk(
+            archive,
+            &mut |e| !found.get() && e.path == inner,
+            &mut |_, r| {
+                found.set(true);
+                std::io::copy(r, &mut out).map_err(|e| archive_io(e, archive))?;
+                Ok(false)
+            },
+        )?;
+        drop(out);
+        if !found.get() {
+            let _ = fs::remove_file(&part);
+            return Err(AppError::new(ErrorCode::NotFound, "Not found in archive"));
+        }
+        fs::rename(&part, &target).map_err(|e| AppError::io(e, &target))?;
+    }
+    let path = path_str(&target);
+    NESTED.lock().insert(path.clone(), (archive.to_string(), inner.to_string()));
+    Ok(path)
 }
 
 // ---------------------------------------------------------------- reading
@@ -874,6 +941,32 @@ mod tests {
         roundtrip("t.tar.bz2", pack::Format::Tar(Comp::Bz2), None);
         roundtrip("t.tar.xz", pack::Format::Tar(Comp::Xz), None);
         roundtrip("t.tar.zst", pack::Format::Tar(Comp::Zst), None);
+    }
+
+    #[test]
+    fn archive_in_archive() {
+        let dir = tmp();
+        let items = sample(&dir);
+        let inner_zip = dir.join("inner.zip");
+        let never = |_: u64| Ok(());
+        pack::pack(&inner_zip, pack::Format::Zip, &items, 6, None, false, &never, &mut |_| Ok(())).unwrap();
+        fs::create_dir_all(dir.join("wrap/docs")).unwrap();
+        fs::rename(&inner_zip, dir.join("wrap/docs/inner.zip")).unwrap();
+        let outer = dir.join("outer.tar");
+        let wrap = pack::collect(&[dir.join("wrap")], Path::new("/nonexistent")).unwrap();
+        pack::pack(&outer, pack::Format::Tar(Comp::None), &wrap, 6, None, false, &never, &mut |_| Ok(())).unwrap();
+        let outer = outer.to_string_lossy().into_owned();
+        let nested = open_nested(&outer, "wrap/docs/inner.zip").unwrap();
+        // Opening again reuses the copy.
+        assert_eq!(open_nested(&outer, "wrap/docs/inner.zip").unwrap(), nested);
+        let l = list_archive(&nested, "src").unwrap();
+        assert!(l.entries.iter().any(|e| e.name == "a.txt"));
+        let root = list_archive(&nested, "").unwrap();
+        assert_eq!(root.parent, Some(Location::Archive { archive: outer.clone(), inner: "wrap/docs".into() }));
+        assert!(root.display_path.ends_with("outer.tar/wrap/docs/inner.zip"), "{}", root.display_path);
+        let labels: Vec<_> = l.crumbs.iter().map(|c| c.label.as_str()).collect();
+        assert!(labels.ends_with(&["outer.tar", "wrap", "docs", "inner.zip", "src"]), "{labels:?}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

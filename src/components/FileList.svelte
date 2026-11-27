@@ -258,7 +258,7 @@
             {/if}
           </div>
           {#if settings.showAttrs}
-            <div class="c muted mono attrs">{e.flags & F.UP ? '' : formatAttrs(e.attrs, isWindows)}</div>
+            <div class="c muted mono attrs">{e.flags & F.UP ? '' : formatAttrs(e.attrs, isWindows, settings.attrsNumeric)}</div>
           {/if}
           {#if metaCols.length}
             {@const m = tab.meta(e)}

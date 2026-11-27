@@ -69,6 +69,8 @@ export interface Settings {
   /** Clear marks after opening several marked files at once. */
   unmarkAfterOpen: boolean;
   showAttrs: boolean;
+  /** Attributes as a number (octal permissions, hex Windows attributes). */
+  attrsNumeric: boolean;
   hotlist: HotlistItem[];
   split: number;
   /** User overrides of keyboard shortcuts: command id -> combos. */
@@ -120,6 +122,7 @@ export const defaultSettings = (): Settings => ({
   unmarkAfterDrop: false,
   unmarkAfterOpen: true,
   showAttrs: false,
+  attrsNumeric: false,
   hotlist: [],
   split: 0.5,
   keymap: {},

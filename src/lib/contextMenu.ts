@@ -108,6 +108,7 @@ export async function entryMenu(tab: Tab) {
       ...(archive ? [{ cmd: 'unpack' } as Spec] : []),
       ...(single && isDiskImage(items[0].name) ? [{ cmd: 'mountImage' } as Spec] : []),
       { cmd: 'checksum', enabled: items.some((x) => !x.isDir) },
+      { cmd: 'attrs' },
       'sep',
       { cmd: 'copyPath' },
       { cmd: 'copyName' },
@@ -140,6 +141,7 @@ export async function entryMenu(tab: Tab) {
     ...(archive ? [{ cmd: 'unpack' } as Spec] : []),
     ...(single && isDiskImage(items[0].name) ? [{ cmd: 'mountImage' } as Spec] : []),
     { cmd: 'checksum', enabled: local && items.some((x) => !x.isDir) },
+    { cmd: 'attrs', enabled: local },
     'sep',
     ...(isMac ? [{ cmd: 'quickLook', enabled: single } as Spec] : []),
     { cmd: 'reveal', enabled: local },
@@ -197,6 +199,7 @@ async function finderSpecs(
     ...(f.archive ? [{ cmd: 'unpack' } as Spec] : []),
     ...(f.single && isDiskImage(e.name) ? [{ cmd: 'mountImage' } as Spec] : []),
     { cmd: 'checksum', enabled: f.local && items.some((x) => !x.isDir) },
+    { cmd: 'attrs', enabled: f.local },
     'sep',
     { cmd: 'reveal', enabled: f.local },
   ];

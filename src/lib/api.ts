@@ -100,6 +100,8 @@ export const api = {
   writeTextFile: (path: string, content: string) => invoke<void>('write_text_file', { path, content }),
   /** `watch`: opened for editing, a remote file is uploaded back when saved. */
   materialize: (location: BackendLocation, watch = false) => invoke<string>('materialize', { location, watch }),
+  setAttrs: (paths: string[], files: AttrChange | null, dirs: AttrChange | null, recursive: boolean) =>
+    invoke<void>('set_attrs', { paths, files, dirs, recursive }),
 
   jobEnqueue: (request: JobRequest) => invoke<number>('job_enqueue', { request }),
   jobsList: () => invoke<JobSnapshot[]>('jobs_list'),
@@ -166,6 +168,7 @@ export const api = {
   rulesLog: () => invoke<RuleActivity[]>('rules_log'),
   archivePassword: (archive: string, password: string) => invoke<void>('archive_password', { archive, password }),
   archiveCheck: (archive: string) => invoke<void>('archive_check', { archive }),
+  archiveOpenNested: (archive: string, inner: string) => invoke<string>('archive_open_nested', { archive, inner }),
   mountImage: (path: string) => invoke<string>('mount_image', { path }),
   jobPlan: (req: JobRequest) => invoke<JobPlan>('job_plan', { req }),
   undoApply: (actions: UndoAction[]) => invoke<UndoReport>('undo_apply', { actions }),
@@ -188,3 +191,9 @@ export const api = {
   remoteSources: () => invoke<RemoteSource[]>('remote_sources'),
   remoteOpenSource: (s: RemoteSource) => invoke<Connected>('remote_open_source', { protocol: s.protocol, id: s.id, name: s.name }),
 };
+
+/** Bits to set and to clear (Unix permissions or Windows attributes). */
+export interface AttrChange {
+  set: number;
+  clear: number;
+}

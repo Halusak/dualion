@@ -484,3 +484,27 @@ input[type='checkbox'] {
   background-color: #ffd33d;
   color: #000;
 }
+
+/* Tooltip (src/lib/tooltip.ts) */
+.tooltip {
+  position: fixed;
+  z-index: 10000;
+  max-width: 320px;
+  padding: 4px 8px;
+  border-radius: var(--r-s);
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease-out;
+}
+.tooltip.on {
+  opacity: 1;
+  visibility: visible;
+}

@@ -103,8 +103,9 @@ export function formatSpeed(bytesPerSec: number, locale: string, mode: SizeForma
   return `${formatSize(Math.round(bytesPerSec), locale, mode)}/s`;
 }
 
-/** Unix permission bits as "rwxr-xr-x", Windows attributes as "RHSA". */
-export function formatAttrs(attrs: number, windows: boolean): string {
+/** Unix permission bits as "rwxr-xr-x", Windows attributes as "RHSA"; `numeric`: "755" / "0x20". */
+export function formatAttrs(attrs: number, windows: boolean, numeric = false): string {
+  if (numeric) return windows ? `0x${(attrs & 0xffff).toString(16).toUpperCase()}` : octal(attrs);
   if (windows) {
     let s = '';
     s += attrs & 0x1 ? 'r' : '-';
@@ -117,4 +118,10 @@ export function formatAttrs(attrs: number, windows: boolean): string {
   let s = '';
   for (let i = 0; i < 9; i++) s += attrs & (1 << (8 - i)) ? chars[i] : '-';
   return s;
+}
+
+/** Permission bits in octal: "644", with special bits "4755". */
+export function octal(mode: number): string {
+  const m = mode & 0o7777;
+  return m.toString(8).padStart(m > 0o777 ? 4 : 3, '0');
 }

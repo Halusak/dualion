@@ -374,6 +374,18 @@ pub async fn list_dir(state: State<'_, AppState>, location: Location) -> AppResu
     }
 }
 
+/// Changes Unix permission bits / Windows attributes: `files` for files,
+/// `dirs` for folders; `recursive` also goes through the folders' content.
+#[tauri::command]
+pub async fn set_attrs(paths: Vec<String>, files: Option<local::AttrChange>, dirs: Option<local::AttrChange>, recursive: bool) -> AppResult<()> {
+    blocking(move || match local::set_attrs(&paths, files, dirs, recursive) {
+        (0, _) => Ok(()),
+        (1, Some(e)) => Err(e),
+        (n, e) => Err(AppError::other(format!("{n} items could not be changed: {}", e.map(|e| e.message).unwrap_or_default()))),
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn volumes() -> AppResult<Vec<Volume>> {
     blocking(|| Ok(local::volumes())).await
@@ -848,6 +860,13 @@ pub fn dupes_start(state: State<'_, AppState>, params: crate::dupes::DupeParams,
 #[tauri::command]
 pub async fn archive_password(archive: String, password: String) -> AppResult<()> {
     blocking(move || crate::arch::set_password(&archive, &password)).await
+}
+
+/// Extracts an archive found inside another archive so it can be browsed;
+/// returns the path to open as an archive.
+#[tauri::command]
+pub async fn archive_open_nested(archive: String, inner: String) -> AppResult<String> {
+    blocking(move || crate::arch::open_nested(&archive, &inner)).await
 }
 
 /// Ok when the archive can be read (no password needed or the stored one works).

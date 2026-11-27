@@ -15,7 +15,7 @@ import { links } from './links';
 import { app, Side, type FileClipboard, type SideName } from './state/app.svelte';
 import { settings } from './state/settings.svelte';
 import { Tab, UP_ENTRY } from './state/tab.svelte';
-import { openDialog, showError, toast } from './state/ui.svelte';
+import { isAppError, openDialog, showError, toast } from './state/ui.svelte';
 import QuickFind from '../components/dialogs/QuickFind.svelte';
 import HistoryDialog from '../components/dialogs/HistoryDialog.svelte';
 import DiskUsageDialog from '../components/dialogs/DiskUsageDialog.svelte';
@@ -26,6 +26,7 @@ import { pushHistory } from './state/history.svelte';
 import { F, type AppError, type Entry, type RemoteSource, type JobRequest, type Location, type SortKey, type ViewMode } from './types';
 
 import AboutDialog from '../components/dialogs/AboutDialog.svelte';
+import AttrsDialog, { type AttrTarget } from '../components/dialogs/AttrsDialog.svelte';
 import ChecksumDialog from '../components/dialogs/ChecksumDialog.svelte';
 import CopyDialog, { type CopyResult } from '../components/dialogs/CopyDialog.svelte';
 import FtpDialog from '../components/dialogs/FtpDialog.svelte';
@@ -81,11 +82,33 @@ export async function openEntry(tab: Tab, e: Entry | undefined, opts: { external
   if (!opts.external && child.kind === 'local' && isArchiveName(e.name)) {
     return void tab.navigate({ kind: 'archive', archive: child.path, inner: '' });
   }
+  if (!opts.external && child.kind === 'archive' && isArchiveName(e.name)) return void openNestedArchive(tab, child.archive, child.inner);
   try {
     const path = child.kind === 'local' ? child.path : await api.materialize(child as BackendLocation, true);
     await api.openPath(path);
   } catch (err) {
     showError(err);
+  }
+}
+
+/** An archive inside an archive: extracted to a temporary file and browsed like any other. */
+async function openNestedArchive(tab: Tab, archive: string, inner: string) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    tab.loading = true;
+    try {
+      const path = await api.archiveOpenNested(archive, inner);
+      tab.loading = false;
+      await tab.navigate({ kind: 'archive', archive: path, inner: '' });
+      return;
+    } catch (err) {
+      tab.loading = false;
+      // The outer archive needs its password first.
+      const { recoverArchive } = await import('./archives');
+      if (!(await recoverArchive(archive, err))) {
+        if (isAppError(err) && (err.code === 'PasswordRequired' || err.code === 'WrongPassword')) return;
+        return showError(err);
+      }
+    }
   }
 }
 
@@ -710,6 +733,23 @@ export async function checksums() {
   }
   if (!paths.length) return toast(t('misc.notLocal'));
   await openDialog(ChecksumDialog, { paths });
+}
+
+/** Changes permissions / attributes of the marked items (local only). */
+export async function changeAttrs() {
+  const tab = app.panel;
+  const items = tab.targets().filter((e) => !(e.flags & F.UP));
+  if (!items.length) return nothing();
+  const targets: AttrTarget[] = [];
+  for (const e of items) {
+    const loc = entryLoc(tab, e);
+    if (loc.kind === 'local') targets.push({ path: loc.path, isDir: e.isDir, attrs: e.attrs });
+  }
+  if (!targets.length) return toast(t('misc.notLocal'));
+  if (await openDialog<boolean>(AttrsDialog, { targets })) {
+    await tab.reload();
+    if (app.other.location.kind === 'local') void app.other.reload();
+  }
 }
 
 export async function ftpConnect() {
