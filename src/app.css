@@ -35,6 +35,9 @@
   --text: rgba(0, 0, 0, 0.86);
   --text-2: rgba(0, 0, 0, 0.52);
   --text-3: rgba(0, 0, 0, 0.3);
+  /* Text of the file list rows (names / other columns). */
+  --text-list: var(--text);
+  --text-list-2: var(--text-2);
   --danger: #d70015;
   --ok: #248a3d;
   --warn: #b25000;
@@ -92,9 +95,10 @@
 
 /* ---------------------------------------------------------------- Windows 11 */
 :root[data-platform='windows'] {
-  --font-ui: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  /* Segoe UI at 10 pt, like Unreal Commander. */
+  --font-ui: 'Segoe UI', 'Segoe UI Variable Text', system-ui, sans-serif;
   --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, monospace;
-  --fs: 12px;
+  --fs: 10pt;
   --fs-small: 11px;
   --fs-dialog: 14px;
   --row-h: 24px;
@@ -147,6 +151,9 @@
   --text: #ffffff;
   --text-2: rgba(255, 255, 255, 0.79);
   --text-3: rgba(255, 255, 255, 0.36);
+  /* Unreal Commander's dark file list: grey text, all columns alike. */
+  --text-list: #c0c0c0;
+  --text-list-2: #c0c0c0;
   --cursor-bg: var(--accent-30);
   --cursor-fg: #ffffff;
   --cursor-bg-inactive: rgba(255, 255, 255, 0.08);

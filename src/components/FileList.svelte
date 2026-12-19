@@ -310,9 +310,6 @@
     text-align: left;
     height: 100%;
   }
-  :global(:root[data-platform='windows']) .h {
-    font-size: 12px;
-  }
   .h.name {
     padding-left: 32px;
   }
@@ -374,6 +371,10 @@
     align-items: center;
     border-radius: var(--r-s);
     contain: strict;
+    color: var(--text-list);
+  }
+  .row .muted {
+    color: var(--text-list-2);
   }
   .row.alt {
     background: var(--bg-row-alt);

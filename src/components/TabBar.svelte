@@ -148,7 +148,7 @@
     padding: 0 2px 0 8px;
     border-right: 1px solid var(--border);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs);
     position: relative;
   }
   .tab.locked {
@@ -169,7 +169,6 @@
     background: var(--bg-panel);
     color: var(--text);
     box-shadow: 0 1px 0 var(--bg-panel);
-    font-weight: 600;
     z-index: 1;
   }
   /* Only the active tab of the active panel carries the accent line. */
