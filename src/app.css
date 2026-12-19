@@ -38,6 +38,8 @@
   /* Text of the file list rows (names / other columns). */
   --text-list: var(--text);
   --text-list-2: var(--text-2);
+  /* Marked rows of the file list: coloured text, no background (as in Unreal Commander). */
+  --list-mark-fg: var(--mark-fg);
   --danger: #d70015;
   --ok: #248a3d;
   --warn: #b25000;
@@ -124,6 +126,7 @@
   --cursor-bg-inactive: rgba(0, 0, 0, 0.06);
   --mark-bg: var(--accent-12);
   --mark-fg: var(--accent-text);
+  --list-mark-fg: #007a7a;
   --btn-bg: #fbfbfb;
   --btn-border: rgba(0, 0, 0, 0.07);
   --btn-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.1);
@@ -154,6 +157,8 @@
   /* Unreal Commander's dark file list: grey text, all columns alike. */
   --text-list: #c0c0c0;
   --text-list-2: #c0c0c0;
+  /* Unreal Commander's teal (#408080), lighter to stay readable. */
+  --list-mark-fg: #5fb4b4;
   --cursor-bg: var(--accent-30);
   --cursor-fg: #ffffff;
   --cursor-bg-inactive: rgba(255, 255, 255, 0.08);

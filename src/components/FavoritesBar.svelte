@@ -13,7 +13,10 @@
 
   let pointer: { x: number; y: number; location: HotlistItem['location']; moved: boolean } | null = null;
   let suppressClick = false;
-  const iconPx = Math.round(18 * dpr());
+  // Same sizes as the toolbar buttons next to it (36 px buttons with larger icons).
+  const icon = $derived(settings.toolbarLarge ? 21 : 17);
+  const img = $derived(settings.toolbarLarge ? 22 : 18);
+  const iconPx = $derived(Math.round(img * dpr()));
 
   function open(item: HotlistItem) {
     if (suppressClick) return;
@@ -58,9 +61,9 @@
   }
 </script>
 
-<nav class="favorites" data-favorites-drop aria-label={t('cmd.hotlist')} class:drop={drag.active}>
+<nav class="favorites" data-favorites-drop aria-label={t('cmd.hotlist')} class:drop={drag.active} class:large={settings.toolbarLarge}>
   <button class="toggle icon-btn" class:on={settings.favoritesBarOpen} title={t('cmd.hotlist')} aria-label={t('cmd.hotlist')} aria-pressed={settings.favoritesBarOpen} onclick={() => (settings.favoritesBarOpen = !settings.favoritesBarOpen)}>
-    <Star size={17} strokeWidth={1.7} />
+    <Star size={icon} strokeWidth={1.7} />
   </button>
   {#if settings.favoritesBarOpen}
     <div class="items">
@@ -74,16 +77,16 @@
           onpointerdown={(e) => pointerDown(e, item)}
         >
           {#if item.location.kind === 'query' || item.location.kind === 'search'}
-            <Search size={17} strokeWidth={1.7} />
+            <Search size={icon} strokeWidth={1.7} />
           {:else if item.location.kind === 'local'}
-            <img src={pathIconUrl(item.location.path, iconPx)} alt="" width="18" height="18" draggable="false" />
+            <img src={pathIconUrl(item.location.path, iconPx)} alt="" width={img} height={img} draggable="false" />
           {:else}
-            <Folder size={17} strokeWidth={1.7} />
+            <Folder size={icon} strokeWidth={1.7} />
           {/if}
         </button>
       {/each}
       <button class="add icon-btn" title={t('cmd.addHotlist')} aria-label={t('cmd.addHotlist')} onclick={() => run('addHotlist')}>
-        <Plus size={17} strokeWidth={1.7} />
+        <Plus size={icon} strokeWidth={1.7} />
       </button>
     </div>
   {/if}
@@ -121,5 +124,8 @@
   .favorite:active { cursor: grabbing; }
   .favorite img { flex: none; object-fit: contain; }
   .toggle, .add { flex: none; width: 28px; height: 28px; }
+  .favorites.large .favorite,
+  .favorites.large .toggle,
+  .favorites.large .add { width: 36px; height: 36px; }
   .favorites.drop { background: var(--bg-hover); border-radius: var(--r-s); }
 </style>

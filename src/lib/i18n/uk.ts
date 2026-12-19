@@ -835,7 +835,7 @@ export const uk: Record<Key, string> & Record<string, string> = {
   'density.normal': 'Звичайна',
   'density.comfortable': 'Простора',
   'settings.uiScale': 'Розмір інтерфейсу',
-  'settings.toolbarLarge': 'Більші значки панелі інструментів',
+  'settings.toolbarLarge': 'Більші значки панелі інструментів, дисків і закладок',
   'settings.toolbarLabels': 'Підписи під значками панелі інструментів',
   'settings.toolbarColors': 'Кольорові значки панелі інструментів',
   'settings.fontWeight': 'Товщина шрифту',

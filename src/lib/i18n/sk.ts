@@ -835,7 +835,7 @@ export const sk: Record<Key, string> & Record<string, string> = {
   'density.normal': 'Normálna',
   'density.comfortable': 'Pohodlná',
   'settings.uiScale': 'Veľkosť rozhrania',
-  'settings.toolbarLarge': 'Väčšie ikony panela nástrojov',
+  'settings.toolbarLarge': 'Väčšie ikony panela nástrojov, diskov a skratiek',
   'settings.toolbarLabels': 'Popisky pod ikonami panela nástrojov',
   'settings.toolbarColors': 'Farebné ikony panela nástrojov',
   'settings.fontWeight': 'Hrúbka písma',

@@ -836,7 +836,7 @@ export const en = {
   'density.normal': 'Normal',
   'density.comfortable': 'Comfortable',
   'settings.uiScale': 'Interface size',
-  'settings.toolbarLarge': 'Larger toolbar icons',
+  'settings.toolbarLarge': 'Larger icons in the toolbar, drive bar and shortcuts',
   'settings.toolbarLabels': 'Labels under toolbar icons',
   'settings.toolbarColors': 'Coloured toolbar icons',
   'settings.fontWeight': 'Font weight',

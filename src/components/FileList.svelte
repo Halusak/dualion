@@ -379,12 +379,10 @@
   .row.alt {
     background: var(--bg-row-alt);
   }
-  .row.marked {
-    background: var(--mark-bg);
-    color: var(--mark-fg);
-  }
-  .row.marked .label {
-    font-weight: 600;
+  /* Marked: the whole row in the mark colour, background left alone. */
+  .row.marked,
+  .row.marked .muted {
+    color: var(--list-mark-fg);
   }
   .row.cursor {
     background: var(--cursor-bg-inactive);
@@ -397,6 +395,10 @@
   .row.cursor.active .muted {
     color: inherit;
     opacity: 0.85;
+  }
+  /* The cursor's background must not hide that its row is marked. */
+  .row.cursor.marked {
+    color: var(--list-mark-fg);
   }
   :global(:root[data-platform='windows']) .row.cursor.active::before {
     content: '';

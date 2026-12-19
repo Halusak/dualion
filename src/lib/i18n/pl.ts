@@ -835,7 +835,7 @@ export const pl: Record<Key, string> & Record<string, string> = {
   'density.normal': 'Normalna',
   'density.comfortable': 'Wygodna',
   'settings.uiScale': 'Rozmiar interfejsu',
-  'settings.toolbarLarge': 'Większe ikony paska narzędzi',
+  'settings.toolbarLarge': 'Większe ikony paska narzędzi, dysków i skrótów',
   'settings.toolbarLabels': 'Podpisy pod ikonami paska narzędzi',
   'settings.toolbarColors': 'Kolorowe ikony paska narzędzi',
   'settings.fontWeight': 'Grubość czcionki',

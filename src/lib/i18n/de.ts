@@ -815,7 +815,7 @@ export const de: Record<Key, string> & Record<string, string> = {
   'density.normal': 'Normal',
   'density.comfortable': 'Großzügig',
   'settings.uiScale': 'Größe der Oberfläche',
-  'settings.toolbarLarge': 'Größere Symbole in der Symbolleiste',
+  'settings.toolbarLarge': 'Größere Symbole in Symbolleiste, Laufwerksleiste und Favoriten',
   'settings.toolbarLabels': 'Beschriftungen unter den Symbolen',
   'settings.toolbarColors': 'Farbige Symbole in der Symbolleiste',
   'settings.fontWeight': 'Schriftstärke',

@@ -815,7 +815,7 @@ export const it: Record<Key, string> & Record<string, string> = {
   'density.normal': 'Normale',
   'density.comfortable': 'Comoda',
   'settings.uiScale': 'Dimensione dell’interfaccia',
-  'settings.toolbarLarge': 'Icone più grandi nella barra degli strumenti',
+  'settings.toolbarLarge': 'Icone più grandi nella barra degli strumenti, delle unità e dei collegamenti',
   'settings.toolbarLabels': 'Etichette sotto le icone della barra',
   'settings.toolbarColors': 'Icone colorate nella barra degli strumenti',
   'settings.fontWeight': 'Spessore del carattere',

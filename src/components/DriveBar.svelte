@@ -110,22 +110,24 @@
     await menu.popup(new LogicalPosition(r.left, r.bottom));
   }
 
-  const px = $derived(Math.round(16 * dpr()));
+  // Larger with the larger toolbar icons.
+  const size = $derived(settings.toolbarLarge ? 24 : 16);
+  const px = $derived(Math.round(size * dpr()));
 </script>
 
-<div class="drives" role="toolbar" aria-label={t(isWindows ? 'place.drivesWin' : 'place.drivesMac')}>
+<div class="drives" class:large={settings.toolbarLarge} role="toolbar" aria-label={t(isWindows ? 'place.drivesWin' : 'place.drivesMac')}>
   {#each volumes.list as v (v.path)}
     <button class:on={current?.path === v.path} class:win={isWindows} title={title(v)} tabindex="-1"
       onclick={(e) => go(v, e)}
       onauxclick={(e) => e.button === 1 && go(v, e, true)}
       onmousedown={(e) => e.button === 1 && e.preventDefault()}>
-      <img src={pathIconUrl(v.path, px)} alt="" width="16" height="16" draggable="false" />
+      <img src={pathIconUrl(v.path, px)} alt="" width={size} height={size} draggable="false" />
       <span class="ellipsis">{label(v)}</span>
     </button>
   {/each}
   <span class="sep"></span>
   <button title={t('drives.network')} tabindex="-1" onclick={network}>
-    {#if tab.location.kind === 'remote'}<Plug size={15} />{:else}<Globe size={15} />{/if}
+    {#if tab.location.kind === 'remote'}<Plug size={size - 1} />{:else}<Globe size={size - 1} />{/if}
     <span>{t('drives.network')}</span>
   </button>
 </div>
@@ -141,6 +143,14 @@
     scrollbar-width: none;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--border);
+  }
+  .drives.large {
+    height: 36px;
+  }
+  .drives.large button {
+    gap: 6px;
+    padding: 0 12px;
+    font-size: 13px;
   }
   .drives::-webkit-scrollbar {
     display: none;
