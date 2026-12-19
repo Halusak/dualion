@@ -67,6 +67,19 @@ pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// The latest Dualion release on GitHub compared with this version.
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> AppResult<crate::update::UpdateInfo> {
+    let current = app.package_info().version.to_string();
+    blocking(move || crate::update::check(&current)).await
+}
+
+/// Dark desktop theme (Linux; None elsewhere, where the web view knows).
+#[tauri::command]
+pub async fn system_dark() -> AppResult<Option<bool>> {
+    blocking(|| Ok(platform::prefers_dark())).await
+}
+
 #[tauri::command]
 pub fn set_menu(app: AppHandle, spec: Vec<MenuNode>) -> AppResult<()> {
     let menu = crate::menu::build(&app, &spec)?;
@@ -374,6 +387,18 @@ pub async fn list_dir(state: State<'_, AppState>, location: Location) -> AppResu
     }
 }
 
+/// Changes Unix permission bits / Windows attributes: `files` for files,
+/// `dirs` for folders; `recursive` also goes through the folders' content.
+#[tauri::command]
+pub async fn set_attrs(paths: Vec<String>, files: Option<local::AttrChange>, dirs: Option<local::AttrChange>, recursive: bool) -> AppResult<()> {
+    blocking(move || match local::set_attrs(&paths, files, dirs, recursive) {
+        (0, _) => Ok(()),
+        (1, Some(e)) => Err(e),
+        (n, e) => Err(AppError::other(format!("{n} items could not be changed: {}", e.map(|e| e.message).unwrap_or_default()))),
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn volumes() -> AppResult<Vec<Volume>> {
     blocking(|| Ok(local::volumes())).await
@@ -493,7 +518,9 @@ pub async fn write_text_file(path: String, content: String) -> AppResult<()> {
 /// Returns a local path for any location: FTP files are downloaded and
 /// archive members extracted into a temporary folder (viewer, editor, open).
 #[tauri::command]
-pub async fn materialize(state: State<'_, AppState>, location: Location) -> AppResult<String> {
+/// `watch`: the file is opened for editing; a remote file is uploaded back
+/// whenever the application saves it.
+pub async fn materialize(app: AppHandle, state: State<'_, AppState>, location: Location, watch: Option<bool>) -> AppResult<String> {
     match location {
         Location::Local { path } => Ok(path),
         Location::Archive { archive, inner } => blocking(move || {
@@ -508,16 +535,23 @@ pub async fn materialize(state: State<'_, AppState>, location: Location) -> AppR
         .await,
         Location::Remote { session, path } => {
             let s = state.remote.get(&session)?;
+            let registry = state.remote.clone();
             blocking(move || {
                 let name = remote::file_name(&path).to_string();
                 let dir = platform::temp_dir().join(format!("remote-{:x}", xxhash_rust::xxh3::xxh3_64(format!("{session}|{path}").as_bytes())));
                 std::fs::create_dir_all(&dir).map_err(|e| AppError::io(e, &dir))?;
                 let target = dir.join(&name);
+                // Downloading over a watched copy must not upload it back.
+                let watched = crate::remote_edit::forget(&target);
                 let mut out = std::fs::File::create(&target).map_err(|e| AppError::io(e, &target))?;
                 let fs = s.fs();
                 let mut stream = fs.reader(&path)?;
                 std::io::copy(&mut stream, &mut out).map_err(|e| AppError::io(e, &target))?;
                 stream.finish()?;
+                drop(out);
+                if watch == Some(true) || watched {
+                    crate::remote_edit::watch(&app, registry, &session, &path, &target);
+                }
                 Ok(util::path_str(&target))
             })
             .await
@@ -841,6 +875,13 @@ pub async fn archive_password(archive: String, password: String) -> AppResult<()
     blocking(move || crate::arch::set_password(&archive, &password)).await
 }
 
+/// Extracts an archive found inside another archive so it can be browsed;
+/// returns the path to open as an archive.
+#[tauri::command]
+pub async fn archive_open_nested(archive: String, inner: String) -> AppResult<String> {
+    blocking(move || crate::arch::open_nested(&archive, &inner)).await
+}
+
 /// Ok when the archive can be read (no password needed or the stored one works).
 #[tauri::command]
 pub async fn archive_check(archive: String) -> AppResult<()> {
@@ -1079,9 +1120,12 @@ pub fn checksum_start(
 // FTP & vault
 // ---------------------------------------------------------------------------
 
+// The vault commands wait for its lock, which is held while the keychain
+// asks the user for access: never on the main thread (the app would freeze).
 #[tauri::command]
-pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
-    state.vault.status()
+pub async fn vault_status(state: State<'_, AppState>) -> AppResult<VaultStatus> {
+    let v = state.vault.clone();
+    blocking(move || Ok(v.status())).await
 }
 
 #[tauri::command]
@@ -1091,8 +1135,13 @@ pub async fn vault_unlock(state: State<'_, AppState>, password: String) -> AppRe
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, AppState>) {
-    state.vault.lock()
+pub async fn vault_lock(state: State<'_, AppState>) -> AppResult<()> {
+    let v = state.vault.clone();
+    blocking(move || {
+        v.lock();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1114,8 +1163,9 @@ pub async fn vault_set_dir(app: AppHandle, state: State<'_, AppState>, dir: Opti
 }
 
 #[tauri::command]
-pub fn vault_dir(state: State<'_, AppState>) -> String {
-    util::path_str(state.vault.path().parent().unwrap_or(std::path::Path::new("")))
+pub async fn vault_dir(state: State<'_, AppState>) -> AppResult<String> {
+    let v = state.vault.clone();
+    blocking(move || Ok(util::path_str(v.path().parent().unwrap_or(std::path::Path::new(""))))).await
 }
 
 #[derive(serde::Serialize)]

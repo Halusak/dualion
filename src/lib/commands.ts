@@ -11,6 +11,7 @@ import { undo } from './state/history.svelte';
 import { dialogOpen, openDialog } from './state/ui.svelte';
 import PromptDialog from '../components/dialogs/PromptDialog.svelte';
 import { F, type MenuNode } from './types';
+import { checkForUpdate } from './update';
 
 export interface Command {
   id: string;
@@ -59,6 +60,7 @@ export const commands: Command[] = [
   { id: 'pack', label: 'cmd.pack', run: A.pack, keys: ['Alt+F5'] },
   { id: 'unpack', label: 'cmd.unpack', run: A.unpack, keys: ['Alt+F9'] },
   { id: 'checksum', label: 'cmd.checksum', run: A.checksums },
+  { id: 'attrs', label: isWindows ? 'cmd.attrsWin' : 'cmd.attrs', run: A.changeAttrs },
   { id: 'symlink', label: 'cmd.symlink', run: A.createLink, keys: ['Mod+Alt+L'] },
   { id: 'showPackage', label: 'cmd.showPackage', run: A.showPackageContents },
 
@@ -83,6 +85,8 @@ export const commands: Command[] = [
 
   // Tools
   { id: 'search', label: 'cmd.search', run: A.search, keys: ['Alt+F7', 'Mod+F'], global: true },
+  { id: 'branchView', label: 'cmd.branchView', run: () => A.branchView(false), keys: mac(['Ctrl+B', 'Mod+B'], ['Ctrl+B']), checked: () => app.panel.location.kind === 'search' && app.panel.location.id.startsWith('branch:') },
+  { id: 'branchViewSelected', label: 'cmd.branchViewSelected', run: () => A.branchView(true), keys: mac(['Ctrl+Shift+B', 'Mod+Shift+B'], ['Ctrl+Shift+B']) },
   { id: 'quickFind', label: 'cmd.quickFind', run: () => A.quickFind(), keys: ['Mod+P'], global: true },
   { id: 'palette', label: 'cmd.palette', run: () => A.quickFind('>'), keys: ['Mod+Shift+P'], global: true },
   { id: 'mountImage', label: 'cmd.mountImage', run: () => A.mountImage() },
@@ -97,6 +101,7 @@ export const commands: Command[] = [
   { id: 'jobsWindow', label: 'cmd.jobsWindow', run: A.jobsWindow, keys: ['Mod+Shift+J'], global: true },
   { id: 'settings', label: 'cmd.settings', run: () => A.settingsDialog(), keys: ['Mod+,'], global: true },
   { id: 'about', label: 'cmd.about', run: A.about },
+  { id: 'checkUpdate', label: 'cmd.checkUpdate', run: () => checkForUpdate(true) },
   { id: 'discord', label: 'cmd.discord', run: A.openDiscord },
   { id: 'donate', label: 'cmd.donate', run: () => A.settingsDialog('aboutSection') },
 
@@ -366,7 +371,7 @@ export function buildMenu(): MenuNode[] {
     menu.push({
       type: 'submenu',
       label: 'Dualion',
-      items: [pre('about', 'sys.about'), sep, item('settings'), sep, pre('services', 'sys.services'), sep, pre('hide', 'sys.hide'), pre('hideOthers', 'sys.hideOthers'), pre('showAll', 'sys.showAll'), sep, pre('quit', 'sys.quit')],
+      items: [pre('about', 'sys.about'), item('checkUpdate'), sep, item('settings'), sep, pre('services', 'sys.services'), sep, pre('hide', 'sys.hide'), pre('hideOthers', 'sys.hideOthers'), pre('showAll', 'sys.showAll'), sep, pre('quit', 'sys.quit')],
     });
   }
   menu.push({
@@ -392,6 +397,7 @@ export function buildMenu(): MenuNode[] {
       item('unpack'),
       item('mountImage'),
       item('checksum'),
+      item('attrs'),
       item('symlink'),
       sep,
       item('properties'),
@@ -427,6 +433,9 @@ export function buildMenu(): MenuNode[] {
       item('viewThumbs'),
       sep,
       { type: 'submenu', label: t('menu.sort'), items: [item('sortName'), item('sortExt'), item('sortDate'), item('sortSize'), sep, item('sortReverse')] },
+      sep,
+      item('branchView'),
+      item('branchViewSelected'),
       sep,
       item('toggleHidden'),
       item('toggleGroups'),
@@ -485,7 +494,7 @@ export function buildMenu(): MenuNode[] {
     type: 'submenu',
     label: t('menu.help'),
     role: 'help',
-    items: [item('help'), sep, item('discord'), item('donate'), ...(isMac ? [] : [sep, item('about')])],
+    items: [item('help'), sep, item('discord'), item('donate'), ...(isMac ? [] : [sep, item('checkUpdate'), item('about')])],
   });
   return menu;
 }

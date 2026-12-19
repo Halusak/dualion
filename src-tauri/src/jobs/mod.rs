@@ -12,6 +12,7 @@ mod remote_tests;
 #[cfg(test)]
 mod tests;
 pub mod plan;
+mod rate;
 pub mod undo;
 pub mod vfs;
 
@@ -223,7 +224,7 @@ struct Progress {
     started: Option<i64>,
     finished: Option<i64>,
     speed: f64,
-    sample: Option<(Instant, u64)>,
+    rate: rate::Rate,
 }
 
 #[derive(Default)]
@@ -283,22 +284,16 @@ impl Job {
     fn snapshot(&self) -> JobSnapshot {
         let mut p = self.progress.lock();
         let now = Instant::now();
+        let mut eta = None;
         if p.status == JobStatus::Running {
-            match p.sample {
-                Some((t, b)) if now.duration_since(t) >= Duration::from_millis(400) => {
-                    let dt = now.duration_since(t).as_secs_f64();
-                    let inst = (p.done_bytes.saturating_sub(b)) as f64 / dt;
-                    p.speed = if p.speed == 0.0 { inst } else { p.speed * 0.6 + inst * 0.4 };
-                    p.sample = Some((now, p.done_bytes));
-                }
-                None => p.sample = Some((now, p.done_bytes)),
-                _ => {}
-            }
-        } else if p.status != JobStatus::Waiting && p.status != JobStatus::Paused {
+            let a = rate::Amounts { done_bytes: p.done_bytes, total_bytes: p.total_bytes, done_files: p.done_files, total_files: p.total_files };
+            (p.speed, eta) = p.rate.update(now, a);
+        } else if p.status == JobStatus::Waiting || p.status == JobStatus::Paused {
+            p.rate.stop(now);
+        } else {
             p.speed = 0.0;
+            p.rate.reset();
         }
-        let eta = (p.speed > 1.0 && p.total_bytes > p.done_bytes)
-            .then(|| ((p.total_bytes - p.done_bytes) as f64 / p.speed) as u64);
         JobSnapshot {
             id: self.id,
             op: self.req.op,
@@ -513,7 +508,6 @@ impl<'a> JobCtx<'a> {
             let mut p = self.job.progress.lock();
             p.prompt = None;
             p.status = JobStatus::Running;
-            p.sample = None;
         }
         self.touch();
         if matches!(answer, Answer::Cancel) {
@@ -678,7 +672,7 @@ impl JobManager {
                 started: None,
                 finished: None,
                 speed: 0.0,
-                sample: None,
+                rate: Default::default(),
             }),
             labels,
             req,

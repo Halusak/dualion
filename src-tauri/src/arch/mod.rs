@@ -113,7 +113,9 @@ pub fn check(archive: &str) -> AppResult<()> {
     match index(archive) {
         Err(e) => Err(e),
         Ok(idx) => {
-            if idx.iter().any(|e| e.encrypted) || matches!(kind_of(archive), Some(Kind::SevenZ)) {
+            // 7z marks members of AES encrypted blocks (encrypted headers
+            // already fail to index without the password).
+            if idx.iter().any(|e| e.encrypted) {
                 verify(archive)
             } else {
                 Ok(())
@@ -145,8 +147,7 @@ fn clean(raw: &str) -> Option<String> {
 }
 
 pub fn index(archive: &str) -> AppResult<Arc<Vec<AEntry>>> {
-    let meta = fs::metadata(archive).map_err(|e| AppError::io(e, archive))?;
-    let key = (archive.to_string(), meta.modified().map(system_time_ms).unwrap_or(0), meta.len());
+    let (key, meta) = index_key(archive)?;
     if let Some(hit) = INDEX.lock().get(&key) {
         return Ok(hit.clone());
     }
@@ -168,9 +169,118 @@ fn archive_err(e: impl std::fmt::Display, archive: &str) -> AppError {
     AppError::new(ErrorCode::Archive, e.to_string()).with_path(archive)
 }
 
-fn zip_open(archive: &str) -> AppResult<zip::ZipArchive<BufReader<File>>> {
-    let f = File::open(archive).map_err(|e| AppError::io(e, archive))?;
-    Ok(zip::ZipArchive::new(BufReader::new(f))?)
+/// A ZIP file read by position, with a read buffer (parsing the central
+/// directory does many small reads). Clones start without an open handle
+/// and open the file on first read, so a cached archive never keeps the
+/// file open (on Windows that would block deleting or renaming it).
+struct ZipFile {
+    path: Arc<str>,
+    file: Option<File>,
+    /// Logical position.
+    pos: u64,
+    len: u64,
+    buf: Vec<u8>,
+    /// File offset of `buf[0]`.
+    buf_at: u64,
+}
+
+const ZIP_BUF: usize = 64 << 10;
+
+impl ZipFile {
+    fn new(path: &str, len: u64) -> Self {
+        Self { path: path.into(), file: None, pos: 0, len, buf: Vec::new(), buf_at: 0 }
+    }
+
+    fn file(&mut self) -> std::io::Result<&mut File> {
+        if self.file.is_none() {
+            self.file = Some(File::open(&*self.path)?);
+        }
+        Ok(self.file.as_mut().expect("opened above"))
+    }
+
+    /// Reads at `self.pos` straight from the file.
+    fn read_direct(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::{Seek, SeekFrom};
+        let pos = self.pos;
+        let f = self.file()?;
+        f.seek(SeekFrom::Start(pos))?;
+        f.read(out)
+    }
+}
+
+impl Clone for ZipFile {
+    fn clone(&self) -> Self {
+        Self { path: self.path.clone(), file: None, pos: self.pos, len: self.len, buf: Vec::new(), buf_at: 0 }
+    }
+}
+
+impl Read for ZipFile {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let in_buf = self.pos >= self.buf_at && self.pos < self.buf_at + self.buf.len() as u64;
+        if !in_buf {
+            if out.len() >= ZIP_BUF {
+                let n = self.read_direct(out)?;
+                self.pos += n as u64;
+                return Ok(n);
+            }
+            let mut buf = std::mem::take(&mut self.buf);
+            buf.resize(ZIP_BUF, 0);
+            let n = self.read_direct(&mut buf);
+            buf.truncate(*n.as_ref().unwrap_or(&0));
+            self.buf = buf;
+            self.buf_at = self.pos;
+            if n? == 0 {
+                return Ok(0);
+            }
+        }
+        let off = (self.pos - self.buf_at) as usize;
+        let n = out.len().min(self.buf.len() - off);
+        out[..n].copy_from_slice(&self.buf[off..off + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for ZipFile {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        use std::io::SeekFrom;
+        let pos = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+        }
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before start"))?;
+        self.pos = pos;
+        Ok(pos)
+    }
+}
+
+type Zip = zip::ZipArchive<ZipFile>;
+
+/// Parsed central directories of recently opened ZIPs (parsing one with
+/// 100 000 members takes a fraction of a second; reading members reuses it).
+static ZIPS: LazyLock<Mutex<LruCache<IndexKey, Zip>>> = LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(4).unwrap())));
+
+fn index_key(archive: &str) -> AppResult<(IndexKey, fs::Metadata)> {
+    let meta = fs::metadata(archive).map_err(|e| AppError::io(e, archive))?;
+    Ok(((archive.to_string(), meta.modified().map(system_time_ms).unwrap_or(0), meta.len()), meta))
+}
+
+fn zip_open(archive: &str) -> AppResult<Zip> {
+    let (key, meta) = index_key(archive)?;
+    if let Some(z) = ZIPS.lock().get(&key) {
+        return Ok(z.clone());
+    }
+    let zip = zip::ZipArchive::new(ZipFile::new(archive, meta.len())).map_err(|e| match e {
+        zip::result::ZipError::Io(io) => AppError::io(io, archive),
+        other => other.into(),
+    })?;
+    // The clone holds no open file.
+    ZIPS.lock().put(key, zip.clone());
+    Ok(zip)
 }
 
 fn zip_time_ms(dt: Option<zip::DateTime>) -> i64 {
@@ -370,9 +480,10 @@ pub fn list_archive(archive: &str, inner: &str) -> AppResult<Listing> {
         }
         match rest.split_once('/') {
             Some((dir, _)) => {
-                children
-                    .entry(dir.to_string())
-                    .or_insert_with(|| Entry { name: dir.to_string(), flags: flags::DIR, size: 0, mtime: 0, attrs: 0 });
+                // Most members repeat a folder already seen: no allocation for them.
+                if !children.contains_key(dir) {
+                    children.insert(dir.to_string(), Entry { name: dir.to_string(), flags: flags::DIR, size: 0, mtime: 0, attrs: 0 });
+                }
             }
             None => {
                 let mut fl = if e.is_dir { flags::DIR } else { 0 };
@@ -386,8 +497,37 @@ pub fn list_archive(archive: &str, inner: &str) -> AppResult<Listing> {
             }
         }
     }
+    let parent = if inner.is_empty() {
+        match nested_in(archive) {
+            // An archive opened from inside another one: back to its folder there.
+            Some((outer, member)) => Some(Location::Archive { archive: outer, inner: member.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() }),
+            None => Path::new(archive).parent().map(|p| Location::local(path_str(p))),
+        }
+    } else {
+        let p = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
+        Some(Location::Archive { archive: archive.to_string(), inner: p })
+    };
+    let (crumbs, shown) = archive_crumbs(archive, inner);
+    Ok(Listing {
+        location: Location::Archive { archive: archive.to_string(), inner: inner.to_string() },
+        display_path: shown,
+        parent,
+        crumbs,
+        entries: children.into_values().collect(),
+    })
+}
+
+/// Breadcrumbs and the shown path of a folder in an archive; an archive
+/// inside another one continues the outer archive's crumbs.
+fn archive_crumbs(archive: &str, inner: &str) -> (Vec<Crumb>, String) {
     let archive_name = Path::new(archive).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut crumbs = crate::local::local_crumbs(Path::new(archive).parent().unwrap_or(Path::new("/")));
+    let (mut crumbs, mut shown) = match nested_in(archive) {
+        Some((outer, member)) => {
+            let (c, s) = archive_crumbs(&outer, member.rsplit_once('/').map_or("", |(d, _)| d));
+            (c, format!("{}/{archive_name}", s.trim_end_matches('/')))
+        }
+        None => (crate::local::local_crumbs(Path::new(archive).parent().unwrap_or(Path::new("/"))), archive.to_string()),
+    };
     crumbs.push(Crumb { label: archive_name, icon: "archive", location: Location::Archive { archive: archive.to_string(), inner: String::new() } });
     let mut acc = String::new();
     for part in inner.split('/').filter(|s| !s.is_empty()) {
@@ -397,26 +537,66 @@ pub fn list_archive(archive: &str, inner: &str) -> AppResult<Listing> {
         acc.push_str(part);
         crumbs.push(Crumb { label: part.to_string(), icon: "folder", location: Location::Archive { archive: archive.to_string(), inner: acc.clone() } });
     }
-    let parent = if inner.is_empty() {
-        Path::new(archive).parent().map(|p| Location::local(path_str(p)))
-    } else {
-        let p = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
-        Some(Location::Archive { archive: archive.to_string(), inner: p })
-    };
-    Ok(Listing {
-        location: Location::Archive { archive: archive.to_string(), inner: inner.to_string() },
-        display_path: if inner.is_empty() { archive.to_string() } else { format!("{archive}/{inner}") },
-        parent,
-        crumbs,
-        entries: children.into_values().collect(),
-    })
+    if !inner.is_empty() {
+        shown = format!("{shown}/{inner}");
+    }
+    (crumbs, shown)
+}
+
+// ---------------------------------------------------------------- archives in archives
+
+/// Archives extracted from other archives: temporary copy → (outer archive, member).
+static NESTED: LazyLock<Mutex<HashMap<String, (String, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn nested_in(archive: &str) -> Option<(String, String)> {
+    NESTED.lock().get(archive).cloned()
+}
+
+/// Extracts an archive stored in `archive` at `inner` to a temporary file
+/// (reused while unchanged) so it can be browsed like any other archive.
+pub fn open_nested(archive: &str, inner: &str) -> AppResult<String> {
+    let inner = inner.trim_matches('/');
+    let entry = index(archive)?.iter().find(|e| e.path == inner && !e.is_dir).cloned().ok_or_else(|| AppError::new(ErrorCode::NotFound, "Not found in archive"))?;
+    let (key, _) = index_key(archive)?;
+    let tag = xxhash_rust::xxh3::xxh3_64(format!("{}|{}|{}|{inner}", key.0, key.1, key.2).as_bytes());
+    let dir = crate::platform::temp_dir().join(format!("nested-{tag:x}"));
+    let name = inner.rsplit('/').next().unwrap_or(inner);
+    let target = dir.join(name);
+    // A complete earlier copy is reused (size known for all formats but single gz files).
+    let ready = fs::metadata(&target).is_ok_and(|m| entry.size > 0 && m.len() == entry.size);
+    if !ready {
+        fs::create_dir_all(&dir).map_err(|e| AppError::io(e, &dir))?;
+        let part = dir.join(format!("{name}.part"));
+        let mut out = File::create(&part).map_err(|e| AppError::io(e, &part))?;
+        let found = std::cell::Cell::new(false);
+        walk(
+            archive,
+            &mut |e| !found.get() && e.path == inner,
+            &mut |_, r| {
+                found.set(true);
+                std::io::copy(r, &mut out).map_err(|e| archive_io(e, archive))?;
+                Ok(false)
+            },
+        )?;
+        drop(out);
+        if !found.get() {
+            let _ = fs::remove_file(&part);
+            return Err(AppError::new(ErrorCode::NotFound, "Not found in archive"));
+        }
+        fs::rename(&part, &target).map_err(|e| AppError::io(e, &target))?;
+    }
+    let path = path_str(&target);
+    NESTED.lock().insert(path.clone(), (archive.to_string(), inner.to_string()));
+    Ok(path)
 }
 
 // ---------------------------------------------------------------- reading
 
 /// Visits members in archive order: `want` picks them, `f` gets a reader for
-/// each picked file. RAR members are handed over through a temporary file.
-fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(&AEntry, &mut dyn Read) -> AppResult<()>) -> AppResult<()> {
+/// each picked file and returns whether to go on (false stops the walk, so
+/// the rest of a TAR / 7z / RAR is not decompressed for nothing). RAR
+/// members are handed over through a temporary file.
+fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(&AEntry, &mut dyn Read) -> AppResult<bool>) -> AppResult<()> {
     let kind = kind_of(archive).ok_or_else(|| AppError::unsupported("Not an archive"))?;
     match kind {
         Kind::Zip => {
@@ -436,13 +616,16 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
                     zip::result::ZipError::InvalidPassword => need_password(archive),
                     other => other.into(),
                 })?;
-                f(e, &mut file)?;
+                if !f(e, &mut file)? {
+                    break;
+                }
             }
             Ok(())
         }
         Kind::SevenZ => {
             let mut r = sevenz_rust2::ArchiveReader::open(archive, sz_password(archive)).map_err(|e| sz_err(e, archive))?;
             let mut failure: Option<AppError> = None;
+            let mut stopped = false;
             let res = r.for_each_entries(|entry, reader| {
                 if entry.is_directory() || entry.is_anti_item() || !entry.has_stream {
                     return Ok(true);
@@ -464,7 +647,12 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
                     return Ok(true);
                 }
                 match f(&e, reader) {
-                    Ok(()) => Ok(true),
+                    Ok(true) => Ok(true),
+                    // Returning false only ends the current block: stop with an error.
+                    Ok(false) => {
+                        stopped = true;
+                        Err(sevenz_rust2::Error::Other("stopped".into()))
+                    }
                     Err(err) => {
                         failure = Some(err);
                         Err(sevenz_rust2::Error::Other("stopped".into()))
@@ -473,6 +661,9 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
             });
             if let Some(e) = failure {
                 return Err(e);
+            }
+            if stopped {
+                return Ok(());
             }
             res.map_err(|e| sz_err(e, archive))
         }
@@ -490,7 +681,9 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
                         a = h.extract_to(&part).map_err(|err| rar_err(err, archive))?;
                         let res = File::open(&part).map_err(|err| AppError::io(err, &part)).and_then(|mut file| f(&e, &mut file));
                         let _ = fs::remove_file(&part);
-                        res?;
+                        if !res? {
+                            break;
+                        }
                     }
                     None => a = h.skip().map_err(|e| rar_err(e, archive))?,
                 }
@@ -503,7 +696,9 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
             for e in idx.iter().filter(|e| !e.is_dir) {
                 if want(e) {
                     let mut r = iso::member(&mut file, e).map_err(|err| AppError::io(err, archive))?;
-                    f(e, &mut r)?;
+                    if !f(e, &mut r)? {
+                        break;
+                    }
                 }
             }
             Ok(())
@@ -516,8 +711,8 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
                 if e.is_dir || !entry.header().entry_type().is_file() && !entry.header().entry_type().is_hard_link() {
                     continue;
                 }
-                if want(&e) {
-                    f(&e, &mut entry)?;
+                if want(&e) && !f(&e, &mut entry)? {
+                    break;
                 }
             }
             Ok(())
@@ -538,6 +733,11 @@ fn walk(archive: &str, want: &mut dyn FnMut(&AEntry) -> bool, f: &mut dyn FnMut(
 /// Reads a single archive member into memory (viewer, quick view, open).
 pub fn read_member(archive: &str, inner: &str, limit: usize) -> AppResult<Vec<u8>> {
     let inner = inner.trim_matches('/').to_string();
+    if matches!(kind_of(archive), Some(Kind::SevenZ)) {
+        if let Some(data) = sevenz_read(archive, &inner, limit)? {
+            return Ok(data);
+        }
+    }
     let mut out: Option<Vec<u8>> = None;
     let found = std::cell::Cell::new(false);
     walk(
@@ -548,10 +748,32 @@ pub fn read_member(archive: &str, inner: &str, limit: usize) -> AppResult<Vec<u8
             let mut buf = Vec::with_capacity((e.size as usize).min(limit).min(64 << 20));
             r.take(limit as u64).read_to_end(&mut buf).map_err(|err| archive_io(err, archive))?;
             out = Some(buf);
-            Ok(())
+            Ok(false)
         },
     )?;
     out.ok_or_else(|| AppError::new(ErrorCode::NotFound, "Not found in archive"))
+}
+
+/// Reads a 7z member decoding only its own block (a walk would decode
+/// everything in front of it). None when the member is too big to be read
+/// whole for a small `limit`.
+fn sevenz_read(archive: &str, inner: &str, limit: usize) -> AppResult<Option<Vec<u8>>> {
+    let mut r = sevenz_rust2::ArchiveReader::open(archive, sz_password(archive)).map_err(|e| sz_err(e, archive))?;
+    let Some(f) = r.archive().files.iter().find(|f| !f.is_directory() && clean(f.name()).as_deref() == Some(inner)) else {
+        return Err(AppError::new(ErrorCode::NotFound, "Not found in archive"));
+    };
+    if f.size > (limit as u64).max(64 << 20) {
+        return Ok(None);
+    }
+    let name = f.name().to_string();
+    let mut data = r.read_file(&name).map_err(|e| match e {
+        // Decryption failures surface as data errors.
+        sevenz_rust2::Error::Io(io, _) => archive_io(io, archive),
+        sevenz_rust2::Error::ChecksumVerificationFailed if password(archive).is_some() => need_password(archive),
+        other => sz_err(other, archive),
+    })?;
+    data.truncate(limit);
+    Ok(Some(data))
 }
 
 fn archive_io(e: std::io::Error, archive: &str) -> AppError {
@@ -579,8 +801,11 @@ pub type FileDone<'a> = dyn FnMut(&AEntry, &Path, AppResult<()>) -> AppResult<()
 pub fn extract(archive: &str, selected: &dyn Fn(&AEntry) -> bool, sink: Sink<'_>) -> AppResult<()> {
     let Sink { decide, progress, done } = sink;
     let targets: std::cell::RefCell<HashMap<String, PathBuf>> = Default::default();
+    let idx = index(archive)?;
+    // Members left to extract: the walk ends after the last one.
+    let mut left = idx.iter().filter(|e| !e.is_dir && selected(e)).count();
     // Empty folders.
-    for e in index(archive)?.iter().filter(|e| e.is_dir && selected(e)) {
+    for e in idx.iter().filter(|e| e.is_dir && selected(e)) {
         if let Some(t) = decide(e)? {
             let _ = fs::create_dir_all(&t);
         }
@@ -601,12 +826,14 @@ pub fn extract(archive: &str, selected: &dyn Fn(&AEntry) -> bool, sink: Sink<'_>
             }
         },
         &mut |e, r| {
-            let Some(target) = targets.borrow_mut().remove(&e.path) else { return Ok(()) };
+            let Some(target) = targets.borrow_mut().remove(&e.path) else { return Ok(true) };
             let res = write_member(r, &target, e, &mut buf, progress, archive);
             if res.is_err() {
                 let _ = fs::remove_file(&target);
             }
-            done(e, &target, res)
+            done(e, &target, res)?;
+            left = left.saturating_sub(1);
+            Ok(left > 0)
         },
     )
 }
@@ -717,6 +944,32 @@ mod tests {
     }
 
     #[test]
+    fn archive_in_archive() {
+        let dir = tmp();
+        let items = sample(&dir);
+        let inner_zip = dir.join("inner.zip");
+        let never = |_: u64| Ok(());
+        pack::pack(&inner_zip, pack::Format::Zip, &items, 6, None, false, &never, &mut |_| Ok(())).unwrap();
+        fs::create_dir_all(dir.join("wrap/docs")).unwrap();
+        fs::rename(&inner_zip, dir.join("wrap/docs/inner.zip")).unwrap();
+        let outer = dir.join("outer.tar");
+        let wrap = pack::collect(&[dir.join("wrap")], Path::new("/nonexistent")).unwrap();
+        pack::pack(&outer, pack::Format::Tar(Comp::None), &wrap, 6, None, false, &never, &mut |_| Ok(())).unwrap();
+        let outer = outer.to_string_lossy().into_owned();
+        let nested = open_nested(&outer, "wrap/docs/inner.zip").unwrap();
+        // Opening again reuses the copy.
+        assert_eq!(open_nested(&outer, "wrap/docs/inner.zip").unwrap(), nested);
+        let l = list_archive(&nested, "src").unwrap();
+        assert!(l.entries.iter().any(|e| e.name == "a.txt"));
+        let root = list_archive(&nested, "").unwrap();
+        assert_eq!(root.parent, Some(Location::Archive { archive: outer.clone(), inner: "wrap/docs".into() }));
+        assert!(root.display_path.ends_with("outer.tar/wrap/docs/inner.zip"), "{}", root.display_path);
+        let labels: Vec<_> = l.crumbs.iter().map(|c| c.label.as_str()).collect();
+        assert!(labels.ends_with(&["outer.tar", "wrap", "docs", "inner.zip", "src"]), "{labels:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn single_gz() {
         let dir = tmp();
         let p = dir.join("notes.txt.gz");
@@ -761,5 +1014,35 @@ mod rar_tests {
             assert!(check(&enc).is_err());
             assert!(set_password(&enc, "unrar").is_ok() || set_password(&enc, "password").is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    /// DUALION_BENCH_ARCHIVE=<file> cargo test --release arch::bench -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_archive() {
+        let a = std::env::var("DUALION_BENCH_ARCHIVE").unwrap();
+        let t = std::time::Instant::now();
+        let n = index(&a).unwrap().len();
+        println!("index {n}: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        check(&a).unwrap();
+        println!("check: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let l = list_archive(&a, "").unwrap();
+        println!("list root ({}): {:?}", l.entries.len(), t.elapsed());
+        let t = std::time::Instant::now();
+        let l = list_archive(&a, "root").unwrap();
+        println!("list root/ ({}): {:?}", l.entries.len(), t.elapsed());
+        let first = index(&a).unwrap().iter().find(|e| !e.is_dir).unwrap().path.clone();
+        let t = std::time::Instant::now();
+        read_member(&a, &first, 1000).unwrap();
+        println!("read first: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let js = serde_json::to_vec(&l).unwrap();
+        println!("json {}: {:?}", js.len(), t.elapsed());
     }
 }

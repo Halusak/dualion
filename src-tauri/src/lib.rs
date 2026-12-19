@@ -15,6 +15,7 @@ mod linux;
 mod location;
 mod network;
 mod remote;
+mod remote_edit;
 mod menu;
 mod platform;
 mod meta;
@@ -29,6 +30,7 @@ mod tags;
 mod thumbs;
 mod util;
 mod tcimport;
+mod update;
 mod vault;
 mod viewer;
 mod watcher;
@@ -198,6 +200,8 @@ pub fn run() {
                     keep.keepalive();
                 })?;
 
+            #[cfg(target_os = "macos")]
+            platform::watch_side_buttons(handle.clone());
             #[cfg(debug_assertions)]
             devtools::start(handle.clone());
 
@@ -265,6 +269,9 @@ pub fn run() {
             commands::show_properties,
             commands::list_dir,
             commands::volumes,
+            commands::system_dark,
+            commands::check_update,
+            commands::set_attrs,
             commands::space,
             commands::dir_size,
             commands::resolve_path,
@@ -297,6 +304,7 @@ pub fn run() {
             commands::job_plan,
             commands::archive_password,
             commands::archive_check,
+            commands::archive_open_nested,
             commands::archive_kind,
             commands::mount_image,
             commands::du_scan,

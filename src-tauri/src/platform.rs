@@ -58,6 +58,18 @@ pub fn places() -> Vec<Place> {
     v
 }
 
+/// Whether the desktop is dark, where the web view cannot tell (Linux).
+pub fn prefers_dark() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::prefers_dark()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 pub fn accent_color() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
@@ -322,5 +334,30 @@ pub fn mount_image(path: &str) -> AppResult<String> {
     {
         let _ = path;
         Err(AppError::unsupported("Mounting images is not supported on this system"))
+    }
+}
+
+/// macOS: mouse side buttons as "mouse-side" events ("back" / "forward"),
+/// since the web view does not pass them to the page.
+#[cfg(target_os = "macos")]
+pub fn watch_side_buttons(app: tauri::AppHandle) {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    use std::ptr::NonNull;
+    use tauri::Emitter;
+    let block = RcBlock::new(move |ev: NonNull<NSEvent>| -> *mut NSEvent {
+        let dir = match unsafe { ev.as_ref() }.buttonNumber() {
+            3 => Some("back"),
+            4 => Some("forward"),
+            _ => None,
+        };
+        if let Some(d) = dir {
+            let _ = app.emit("mouse-side", d);
+        }
+        ev.as_ptr()
+    });
+    // Runs on the main thread (app setup); the monitor lives as long as the app.
+    if let Some(m) = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::OtherMouseUp, &block) } {
+        std::mem::forget(m);
     }
 }

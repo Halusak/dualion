@@ -6,8 +6,7 @@
   import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
   import { onMount } from 'svelte';
   import { openSite, openSource } from '../lib/actions';
-  import { api } from '../lib/api';
-  import { remoteSources, warmSources } from '../lib/remote';
+  import { remoteSources, savedSites, warmSources } from '../lib/remote';
   import { run } from '../lib/commands';
   import { formatSize } from '../lib/format';
   import { localeTag, t } from '../lib/i18n/index.svelte';
@@ -59,9 +58,21 @@
     void tab.navigate({ kind: 'local', path: last ?? v.path }).catch(() => tab.navigate({ kind: 'local', path: v.path }));
   }
 
+  // A menu is being prepared: further clicks must not open more of them.
+  let opening = false;
+
   async function network(e: MouseEvent) {
     app.activeSide = side;
-    const el = e.currentTarget as HTMLElement;
+    if (opening) return;
+    opening = true;
+    try {
+      await networkMenu(e.currentTarget as HTMLElement);
+    } finally {
+      opening = false;
+    }
+  }
+
+  async function networkMenu(el: HTMLElement) {
     const r = el.getBoundingClientRect();
     const items: (MenuItem | PredefinedMenuItem)[] = [await MenuItem.new({ text: t('net.neighborhood'), action: () => tab.navigate({ kind: 'network' }) })];
     // One separator between groups, never two in a row or at the end.
@@ -72,7 +83,7 @@
       items.push(item);
     };
     const group = () => (pendingSep = true);
-    const [sites, sources] = await Promise.all([api.sitesList().catch(() => []), remoteSources()]);
+    const [sites, sources] = await Promise.all([savedSites(), remoteSources()]);
     for (const s of sites) await add(await MenuItem.new({ text: s.name || s.host, action: () => openSite(tab, s.id) }));
     // Android devices, containers and rclone remotes found on this computer.
     const kinds = [

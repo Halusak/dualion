@@ -1,5 +1,4 @@
 <script lang="ts">
-  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { goHome } from '../lib/actions';
   import { drag } from '../lib/dnd.svelte';
@@ -28,15 +27,18 @@
   const showQuickView = $derived(app.quickView && !active);
   const dropHere = $derived(drag.active && drag.over?.side === side && !drag.over.entryKey && drag.from !== side);
 
-  // Show the spinner only for slow loads to avoid flicker.
+  // Show the spinner only for slow loads to avoid flicker; name what is
+  // happening when it takes longer.
   let slow = $state(false);
+  let verySlow = $state(false);
   $effect(() => {
     if (!tab.loading) {
       slow = false;
+      verySlow = false;
       return;
     }
-    const timer = setTimeout(() => (slow = true), 180);
-    return () => clearTimeout(timer);
+    const timers = [setTimeout(() => (slow = true), 180), setTimeout(() => (verySlow = true), 1200)];
+    return () => timers.forEach(clearTimeout);
   });
 
   // Tabs restored from the session load lazily when first shown.
@@ -98,7 +100,15 @@
         <div class="empty">{tab.filter ? t('panel.noMatch') : t('panel.empty')}</div>
       {/if}
       {#if slow}
-        <div class="loading"><LoaderCircle size={20} class="spin" /></div>
+        <div class="loading" role="status" aria-label={t('panel.loading')}>
+          <div class="pill" class:wide={verySlow}>
+            <svg class="spinner" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <circle class="track" cx="12" cy="12" r="9" />
+              <circle class="arc" cx="12" cy="12" r="9" />
+            </svg>
+            {#if verySlow}<span>{t('panel.loading')}</span>{/if}
+          </div>
+        </div>
       {/if}
     {/if}
   </div>
@@ -182,18 +192,63 @@
     color: var(--text-3);
     pointer-events: none;
   }
+  /* Centered over the list; the old listing stays visible underneath. */
   .loading {
     position: absolute;
-    top: 12px;
-    right: 14px;
-    color: var(--text-2);
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 4;
   }
-  .loading :global(.spin) {
-    animation: spin 0.9s linear infinite;
+  .pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-pop);
+    color: var(--text-2);
+    animation: appear 0.18s ease-out;
+  }
+  .pill.wide {
+    padding-right: 14px;
+  }
+  .spinner {
+    flex: none;
+    animation: spin 0.8s linear infinite;
+  }
+  .spinner circle {
+    fill: none;
+    stroke-width: 2.5;
+  }
+  .track {
+    stroke: color-mix(in srgb, var(--text-2) 18%, transparent);
+  }
+  .arc {
+    stroke: var(--accent);
+    stroke-linecap: round;
+    /* A quarter of the circumference (2πr ≈ 56.5). */
+    stroke-dasharray: 16 56.5;
   }
   @keyframes spin {
     to {
       transform: rotate(360deg);
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: scale(0.9);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation-duration: 2s;
     }
   }
   .quick {

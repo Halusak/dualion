@@ -328,9 +328,11 @@ export class Tab {
       const listing = await api.listDir(loc as BackendLocation);
       if (token !== this.navToken) return false;
       const prev = this.location;
+      const prevParent = this.listing?.parent ?? null;
       this.apply(listing);
       let focus = opts.focus ?? null;
-      if (!focus && sameLoc(parentLoc(prev), listing.location)) focus = lastName(prev);
+      // Going up: the cursor lands on the folder (or archive) we came from.
+      if (!focus && (sameLoc(parentLoc(prev), listing.location) || (prevParent && sameLoc(prevParent, listing.location)))) focus = lastName(prev);
       const hasFocus = focus !== null && this.all.some((e) => e.key === focus);
       this.cursorKey = hasFocus ? focus : (this.visible[0]?.key ?? null);
       this.revealTick++;

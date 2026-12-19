@@ -8,6 +8,7 @@
   import { buildMenu, handleKey, isTextTarget, run, runFromMenu } from './lib/commands';
   import { dropPaths } from './lib/dnd.svelte';
   import { useAppearance } from './lib/appearance.svelte';
+  import { checkAfterStart } from './lib/update';
   import { t } from './lib/i18n/index.svelte';
   import { panelKey, quick } from './lib/panelKeys.svelte';
   import { baseName, locKey, sameLoc } from './lib/paths';
@@ -198,6 +199,14 @@
       }),
     );
     unlisteners.push(
+      listen<{ session: string; name: string; error: string | null }>('remote-edit-uploaded', (e) => {
+        const u = e.payload;
+        if (u.error) return toast(`${t('remoteEdit.failed', { name: u.name })}: ${u.error}`, 'error');
+        toast(t('remoteEdit.uploaded', { name: u.name }));
+        for (const tab of app.visibleTabs()) if (tab.location.kind === 'remote' && tab.location.session === u.session) void tab.reload();
+      }),
+    );
+    unlisteners.push(
       listen('network-changed', () => {
         // Background discovery found other computers: refresh open Network places.
         for (const tab of app.visibleTabs()) if (tab.location.kind === 'network' && !tab.location.host) void tab.reload();
@@ -220,6 +229,7 @@
         await startIndex();
       } finally {
         app.ready = true;
+        checkAfterStart();
         const w = getCurrentWindow();
         await w.show();
         await w.setFocus();
@@ -232,9 +242,41 @@
       if (!isTextTarget(e.target)) e.preventDefault();
     };
     window.addEventListener('contextmenu', noMenu);
+    // Mouse side buttons: back / forward in the panel under the pointer.
+    let pointerAt: Element | null = null;
+    let sideAt = 0;
+    const track = (e: PointerEvent) => (pointerAt = e.target as Element | null);
+    const sideNav = (back: boolean, over: Element | null) => {
+      if (dialogOpen()) return;
+      const side = over?.closest?.('[data-side]')?.getAttribute('data-side');
+      if (side === 'left' || side === 'right') app.activeSide = side;
+      void (back ? app.panel.back() : app.panel.forward());
+    };
+    const sideButton = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      // Never let the web view navigate its own history.
+      e.preventDefault();
+      if (e.type !== 'mouseup') return;
+      sideAt = performance.now();
+      sideNav(e.button === 3, e.target as Element | null);
+    };
+    window.addEventListener('pointermove', track, { passive: true });
+    window.addEventListener('mousedown', sideButton, true);
+    window.addEventListener('mouseup', sideButton, true);
+    // macOS reports them natively (before the page would): act unless the page got them too.
+    unlisteners.push(
+      listen<string>('mouse-side', (ev) => {
+        setTimeout(() => {
+          if (performance.now() - sideAt > 250) sideNav(ev.payload === 'back', pointerAt);
+        }, 60);
+      }),
+    );
     return () => {
       window.removeEventListener('keydown', onKeydown);
       window.removeEventListener('contextmenu', noMenu);
+      window.removeEventListener('pointermove', track);
+      window.removeEventListener('mousedown', sideButton, true);
+      window.removeEventListener('mouseup', sideButton, true);
       for (const u of unlisteners) void u.then((f) => f());
     };
   });

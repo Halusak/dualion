@@ -298,6 +298,77 @@ pub fn smb_mount(host: &str, share: Option<&str>) -> AppResult<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Dark or light desktop
+// ---------------------------------------------------------------------------
+
+/// Whether the desktop uses a dark theme (None = cannot tell). The web view
+/// does not follow KDE (and often not GNOME either), so ask the desktop.
+pub fn prefers_dark() -> Option<bool> {
+    // The freedesktop setting (GNOME 42+, KDE Plasma 5.24+): 1 = dark, 2 = light.
+    if let Ok(out) = run(
+        "gdbus",
+        &["call", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"],
+        Duration::from_secs(2),
+    ) {
+        match portal_scheme(&out) {
+            Some(1) => return Some(true),
+            Some(2) => return Some(false),
+            _ => {}
+        }
+    }
+    // KDE: the colour scheme's window background.
+    if let Some(dark) = dirs::home_dir().and_then(|h| std::fs::read_to_string(h.join(".config/kdeglobals")).ok()).and_then(|k| kde_dark(&k)) {
+        return Some(dark);
+    }
+    // GNOME and GTK desktops.
+    if let Ok(out) = run("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"], Duration::from_secs(2)) {
+        if out.contains("prefer-dark") {
+            return Some(true);
+        }
+        if out.contains("prefer-light") {
+            return Some(false);
+        }
+    }
+    if let Ok(out) = run("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"], Duration::from_secs(2)) {
+        let t = out.trim().trim_matches('\'').to_lowercase();
+        if !t.is_empty() {
+            return Some(t.contains("dark"));
+        }
+    }
+    None
+}
+
+/// "(<<uint32 1>>,)" → 1
+fn portal_scheme(out: &str) -> Option<u32> {
+    let i = out.find("uint32")?;
+    out[i + 6..].trim_start().chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+}
+
+/// Dark when the window background of the KDE colour scheme is dark.
+fn kde_dark(kdeglobals: &str) -> Option<bool> {
+    let mut section = "";
+    let mut scheme_dark = None;
+    for l in kdeglobals.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            section = l;
+        } else if section == "[Colors:Window]" {
+            if let Some(v) = l.strip_prefix("BackgroundNormal=") {
+                let c: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if c.len() >= 3 {
+                    return Some(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] < 128.0);
+                }
+            }
+        } else if section == "[General]" {
+            if let Some(v) = l.strip_prefix("ColorScheme=") {
+                scheme_dark = Some(v.to_lowercase().contains("dark"));
+            }
+        }
+    }
+    scheme_dark
+}
+
+// ---------------------------------------------------------------------------
 // File icons (freedesktop icon themes)
 // ---------------------------------------------------------------------------
 
@@ -538,6 +609,16 @@ pub fn render_icon(key: &crate::icons::IconKey, px: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_dark_theme_settings() {
+        assert_eq!(portal_scheme("(<<uint32 1>>,)"), Some(1));
+        assert_eq!(portal_scheme("(<uint32 2>,)"), Some(2));
+        assert_eq!(kde_dark("[General]\nColorScheme=BreezeDark\n"), Some(true));
+        assert_eq!(kde_dark("[Colors:Window]\nBackgroundNormal=239,240,241\n[General]\nColorScheme=Foo\n"), Some(false));
+        assert_eq!(kde_dark("[Colors:Window]\nBackgroundNormal=32,35,38\n"), Some(true));
+        assert_eq!(kde_dark("[Icons]\nTheme=breeze\n"), None);
+    }
 
     #[test]
     fn parses_mounts() {

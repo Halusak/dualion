@@ -15,7 +15,7 @@ import { links } from './links';
 import { app, Side, type FileClipboard, type SideName } from './state/app.svelte';
 import { settings } from './state/settings.svelte';
 import { Tab, UP_ENTRY } from './state/tab.svelte';
-import { openDialog, showError, toast } from './state/ui.svelte';
+import { isAppError, openDialog, showError, toast } from './state/ui.svelte';
 import QuickFind from '../components/dialogs/QuickFind.svelte';
 import HistoryDialog from '../components/dialogs/HistoryDialog.svelte';
 import DiskUsageDialog from '../components/dialogs/DiskUsageDialog.svelte';
@@ -38,6 +38,7 @@ import {
 } from './types';
 
 import AboutDialog from '../components/dialogs/AboutDialog.svelte';
+import AttrsDialog, { type AttrTarget } from '../components/dialogs/AttrsDialog.svelte';
 import ChecksumDialog from '../components/dialogs/ChecksumDialog.svelte';
 import CopyDialog, { type CopyResult } from '../components/dialogs/CopyDialog.svelte';
 import FtpDialog from '../components/dialogs/FtpDialog.svelte';
@@ -161,12 +162,12 @@ export function entryLoc(tab: Tab, e: Entry): Location {
 }
 
 /** Local file system path of an entry, materializing remote/archived files. */
-async function localPathOf(tab: Tab, e: Entry): Promise<string> {
+async function localPathOf(tab: Tab, e: Entry, watch = false): Promise<string> {
   const loc = entryLoc(tab, e);
   if (loc.kind === 'local') return loc.path;
   const b = backend(loc);
   if (!b) throw new Error('unsupported');
-  return api.materialize(b);
+  return api.materialize(b, watch);
 }
 
 // ---------------------------------------------------------------- navigation
@@ -187,11 +188,33 @@ export async function openEntry(tab: Tab, e: Entry | undefined, opts: { external
   if (!opts.external && child.kind === 'local' && isArchiveName(e.name)) {
     return void tab.navigate({ kind: 'archive', archive: child.path, inner: '' });
   }
+  if (!opts.external && child.kind === 'archive' && isArchiveName(e.name)) return void openNestedArchive(tab, child.archive, child.inner);
   try {
-    const path = child.kind === 'local' ? child.path : await api.materialize(child as BackendLocation);
+    const path = child.kind === 'local' ? child.path : await api.materialize(child as BackendLocation, true);
     await api.openPath(path);
   } catch (err) {
     showError(err);
+  }
+}
+
+/** An archive inside an archive: extracted to a temporary file and browsed like any other. */
+async function openNestedArchive(tab: Tab, archive: string, inner: string) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    tab.loading = true;
+    try {
+      const path = await api.archiveOpenNested(archive, inner);
+      tab.loading = false;
+      await tab.navigate({ kind: 'archive', archive: path, inner: '' });
+      return;
+    } catch (err) {
+      tab.loading = false;
+      // The outer archive needs its password first.
+      const { recoverArchive } = await import('./archives');
+      if (!(await recoverArchive(archive, err))) {
+        if (isAppError(err) && (err.code === 'PasswordRequired' || err.code === 'WrongPassword')) return;
+        return showError(err);
+      }
+    }
   }
 }
 
@@ -199,10 +222,11 @@ export async function openEntry(tab: Tab, e: Entry | undefined, opts: { external
 async function openMany(tab: Tab, files: Entry[]) {
   const ok = await ask(t('open.manyAsk', { n: files.length }), { title: t('open.manyTitle'), kind: 'info', okLabel: t('open.manyOk'), cancelLabel: t('cancel') });
   if (!ok) return;
+  if (settings.unmarkAfterOpen) tab.unmarkAll();
   for (const f of files) {
     try {
       const loc = entryLoc(tab, f);
-      await api.openPath(loc.kind === 'local' ? loc.path : await api.materialize(loc as BackendLocation));
+      await api.openPath(loc.kind === 'local' ? loc.path : await api.materialize(loc as BackendLocation, true));
     } catch (err) {
       showError(err);
     }
@@ -566,7 +590,7 @@ export async function editFile() {
   const e = tab.current;
   if (!e || e.isDir) return;
   try {
-    const path = await localPathOf(tab, e);
+    const path = await localPathOf(tab, e, true);
     await api.editFile(path, settings.editor);
   } catch (err) {
     showError(err);
@@ -586,7 +610,7 @@ export async function openWith() {
   });
   if (!picked || Array.isArray(picked)) return;
   try {
-    await api.openWith(await localPathOf(tab, e), picked);
+    await api.openWith(await localPathOf(tab, e, true), picked);
   } catch (err) {
     showError(err);
   }
@@ -798,6 +822,83 @@ export function rescanIndex() {
   toast(t('find.rescanning'));
 }
 
+/**
+ * Branch view (Ctrl+B, like Total Commander): all files of the folder and its
+ * subfolders in one list, with the folder of each in the Folder column.
+ * `selectedOnly`: only the marked folders (Ctrl+Shift+B). Again returns to the folder.
+ */
+export async function branchView(selectedOnly = false) {
+  const tab = app.panel;
+  if (tab.location.kind === 'search' && tab.location.id.startsWith('branch:')) return void tab.back();
+  if (tab.location.kind !== 'local') return toast(t('misc.notLocal'));
+  const base = tab.location.path;
+  const roots = selectedOnly
+    ? tab.targets().filter((e) => e.isDir && !(e.flags & F.UP)).map((e) => joinLocal(base, e.name))
+    : [base];
+  if (!roots.length) return nothing();
+  const limit = 200_000;
+  const params: SearchParams = {
+    roots,
+    name: '',
+    nameRegex: false,
+    nameCase: false,
+    text: '',
+    textRegex: false,
+    textCase: false,
+    textWord: false,
+    textNot: false,
+    encoding: 'auto',
+    binary: false,
+    minSize: null,
+    maxSize: null,
+    newerThan: null,
+    olderThan: null,
+    maxDepth: null,
+    hidden: settings.showHidden,
+    followLinks: false,
+    gitignore: false,
+    excludeDirs: '',
+    kind: 'files',
+    maxResults: limit,
+  };
+  const hits: SearchHit[] = [];
+  tab.loading = true;
+  // Navigating elsewhere meanwhile cancels it.
+  const token = tab.location;
+  try {
+    const done = await new Promise<{ truncated: boolean }>((resolve, reject) => {
+      let op: number | null = null;
+      const watch = setInterval(() => {
+        if (tab.location !== token && op !== null) {
+          void api.cancelOp(op);
+          clearInterval(watch);
+        }
+      }, 200);
+      api
+        .searchStart(params, (ev) => {
+          if (ev.type === 'hits') hits.push(...ev.items);
+          else if (ev.type === 'done') {
+            clearInterval(watch);
+            resolve({ truncated: ev.truncated || (ev.cancelled && tab.location === token) });
+          }
+        })
+        .then((id) => (op = id))
+        .catch((e) => {
+          clearInterval(watch);
+          reject(e);
+        });
+    });
+    if (tab.location !== token) return;
+    const label = t('branch.label', { name: baseName(base) || base });
+    tab.showSearch(`branch:${base}:${Date.now()}`, label, hits, true, [base]);
+    if (done.truncated) toast(t('branch.truncated', { n: limit.toLocaleString(localeTag()) }), 'info', 6000);
+  } catch (e) {
+    showError(e);
+  } finally {
+    tab.loading = false;
+  }
+}
+
 export async function search() {
   const tab = app.panel;
   const root = tab.location.kind === 'local' ? tab.location.path : app.info.home;
@@ -830,6 +931,23 @@ export async function checksums() {
   }
   if (!paths.length) return toast(t('misc.notLocal'));
   await openDialog(ChecksumDialog, { paths });
+}
+
+/** Changes permissions / attributes of the marked items (local only). */
+export async function changeAttrs() {
+  const tab = app.panel;
+  const items = tab.targets().filter((e) => !(e.flags & F.UP));
+  if (!items.length) return nothing();
+  const targets: AttrTarget[] = [];
+  for (const e of items) {
+    const loc = entryLoc(tab, e);
+    if (loc.kind === 'local') targets.push({ path: loc.path, isDir: e.isDir, attrs: e.attrs });
+  }
+  if (!targets.length) return toast(t('misc.notLocal'));
+  if (await openDialog<boolean>(AttrsDialog, { targets })) {
+    await tab.reload();
+    if (app.other.location.kind === 'local') void app.other.reload();
+  }
 }
 
 export async function ftpConnect() {
@@ -899,7 +1017,14 @@ export function compareDirs() {
 }
 
 export async function settingsDialog(section?: string) {
-  await openDialog(SettingsDialog, section ? { section } : {});
+  // Settings stay open beside the panels: a second request only brings them back.
+  const open = document.querySelector<HTMLElement>('[data-dialog="settings"]');
+  if (open) {
+    open.focus();
+    if (section) open.dispatchEvent(new CustomEvent('settings-section', { detail: section }));
+    return;
+  }
+  await openDialog(SettingsDialog, section ? { section } : {}, { modeless: true });
 }
 
 export function openDiscord() {
