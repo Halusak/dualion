@@ -1000,7 +1000,6 @@ export const uk: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Пакунок',
   'misc.renamed': 'Перейменовано',
   'misc.undoNothing': 'Нічого скасовувати',
-  'cmd.dirBranch': 'Показати файли в поточній папці та підпапках',
   'cmd.moveTabToOtherSide': 'Перемістити вкладку на іншу панель',
   'cmd.toggleRightClickSelect': 'Перемкнути вибір файлів правою кнопкою',
   'settings.rightClickSelect': 'Вибирати файли правою кнопкою миші',

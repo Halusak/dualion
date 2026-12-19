@@ -1000,7 +1000,6 @@ export const sk: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Balík',
   'misc.renamed': 'Premenované',
   'misc.undoNothing': 'Nie je čo vrátiť',
-  'cmd.dirBranch': 'Zobraziť všetky súbory v aktuálnom priečinku a podpriečinkoch',
   'cmd.moveTabToOtherSide': 'Presunúť kartu do druhého panela',
   'cmd.toggleRightClickSelect': 'Prepnúť výber súborov pravým tlačidlom',
   'settings.rightClickSelect': 'Vyberať súbory pravým tlačidlom myši',

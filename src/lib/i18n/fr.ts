@@ -978,7 +978,6 @@ export const fr: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Paquet',
   'misc.renamed': 'Renommé',
   'misc.undoNothing': 'Rien à annuler',
-  'cmd.dirBranch': 'Afficher les fichiers du dossier actuel et des sous-dossiers',
   'cmd.moveTabToOtherSide': 'Déplacer l’onglet vers l’autre panneau',
   'cmd.toggleRightClickSelect': 'Basculer la sélection de fichiers au clic droit',
   'settings.rightClickSelect': 'Sélectionner les fichiers avec le bouton droit de la souris',

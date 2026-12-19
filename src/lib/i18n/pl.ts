@@ -1000,7 +1000,6 @@ export const pl: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Pakiet',
   'misc.renamed': 'Zmieniono nazwę',
   'misc.undoNothing': 'Nie ma czego cofnąć',
-  'cmd.dirBranch': 'Pokaż pliki w bieżącym folderze i podfolderach',
   'cmd.moveTabToOtherSide': 'Przenieś kartę do drugiego panelu',
   'cmd.toggleRightClickSelect': 'Przełącz zaznaczanie plików prawym przyciskiem',
   'settings.rightClickSelect': 'Zaznaczaj pliki prawym przyciskiem myszy',

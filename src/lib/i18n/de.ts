@@ -978,7 +978,6 @@ export const de: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Paket',
   'misc.renamed': 'Umbenannt',
   'misc.undoNothing': 'Nichts zu widerrufen',
-  'cmd.dirBranch': 'Dateien im aktuellen Ordner und in Unterordnern anzeigen',
   'cmd.moveTabToOtherSide': 'Tab in den anderen Bereich verschieben',
   'cmd.toggleRightClickSelect': 'Dateiauswahl mit rechter Maustaste umschalten',
   'settings.rightClickSelect': 'Dateien mit der rechten Maustaste auswählen',

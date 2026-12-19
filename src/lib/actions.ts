@@ -30,7 +30,6 @@ import {
   type RemoteSource,
   type JobRequest,
   type Location,
-  type SearchEvent,
   type SearchHit,
   type SearchParams,
   type SortKey,
@@ -53,100 +52,6 @@ import Viewer from '../components/dialogs/Viewer.svelte';
 import type { Connected } from './types';
 
 const nothing = () => toast(t('misc.noSelection'));
-
-const branchOrigins = new Map<string, Location>();
-const branchRuns = new WeakMap<Tab, { origin: Location; opId: number | null; done: boolean }>();
-let branchSequence = 0;
-
-export function isDirBranch(tab: Tab): boolean {
-  if (tab.location.kind === 'search' && branchOrigins.has(tab.location.id)) return true;
-  const run = branchRuns.get(tab);
-  return !!run && sameLoc(tab.location, run.origin);
-}
-
-/** Toggle Total Commander-style flat results for the current folder tree. */
-export async function toggleDirBranch() {
-  const tab = app.panel;
-  if (tab.location.kind === 'search') {
-    const origin = branchOrigins.get(tab.location.id);
-    if (origin) {
-      await tab.navigate(origin);
-      return;
-    }
-  }
-
-  const active = branchRuns.get(tab);
-  if (active) {
-    branchRuns.delete(tab);
-    if (active.opId !== null) void api.cancelOp(active.opId);
-    if (sameLoc(tab.location, active.origin)) tab.loading = false;
-    return;
-  }
-
-  const origin = tab.location;
-  if (origin.kind !== 'local') return toast(t('misc.notLocal'));
-
-  const run = { origin, opId: null as number | null, done: false };
-  branchRuns.set(tab, run);
-  tab.loading = true;
-  const id = `branch-${Date.now()}-${++branchSequence}`;
-  const label = `${t('cmd.dirBranch')}: ${origin.path}`;
-  const hits: SearchHit[] = [];
-  const params: SearchParams = {
-    roots: [origin.path],
-    name: '',
-    nameRegex: false,
-    nameCase: false,
-    text: '',
-    textRegex: false,
-    textCase: false,
-    textWord: false,
-    textNot: false,
-    encoding: '',
-    binary: false,
-    minSize: null,
-    maxSize: null,
-    newerThan: null,
-    olderThan: null,
-    maxDepth: null,
-    hidden: settings.showHidden,
-    followLinks: false,
-    gitignore: false,
-    excludeDirs: '',
-    kind: 'files',
-    maxResults: null,
-    query: '',
-  };
-
-  try {
-    const opId = await api.searchStart(params, (event: SearchEvent) => {
-      if (branchRuns.get(tab) !== run) return;
-      if (event.type === 'hits') {
-        hits.push(...event.items);
-      } else if (event.type === 'done') {
-        run.done = true;
-        branchRuns.delete(tab);
-        if (!sameLoc(tab.location, origin)) return;
-        if (event.cancelled) {
-          tab.loading = false;
-          return;
-        }
-        branchOrigins.set(id, origin);
-        if (branchOrigins.size > 10) branchOrigins.delete(branchOrigins.keys().next().value!);
-        tab.showSearch(id, label, hits, true, [origin.path]);
-        if (event.truncated) toast(t('search.truncated'));
-      }
-    });
-    run.opId = opId;
-    if (!run.done && branchRuns.get(tab) !== run) void api.cancelOp(opId);
-  } catch (e) {
-    if (branchRuns.get(tab) === run) {
-      branchRuns.delete(tab);
-      if (sameLoc(tab.location, origin)) tab.loading = false;
-    }
-    showError(e);
-  }
-}
 
 function backend(loc: Location): BackendLocation | null {
   return isResults(loc) ? null : (loc as BackendLocation);
@@ -822,13 +727,23 @@ export function rescanIndex() {
   toast(t('find.rescanning'));
 }
 
+/** Stop function of the branch view scan running in a tab. */
+const branchScans = new WeakMap<Tab, () => void>();
+
+/** Whether a branch view scan is running in `tab`. */
+export const branchScanning = (tab: Tab) => branchScans.has(tab);
+
 /**
  * Branch view (Ctrl+B, like Total Commander): all files of the folder and its
  * subfolders in one list, with the folder of each in the Folder column.
- * `selectedOnly`: only the marked folders (Ctrl+Shift+B). Again returns to the folder.
+ * `selectedOnly`: only the marked folders (Ctrl+Shift+B). Again returns to the folder,
+ * or stops the scan while it is still running.
  */
 export async function branchView(selectedOnly = false) {
   const tab = app.panel;
+  // Ctrl+B while the scan is still running stops it.
+  const running = branchScans.get(tab);
+  if (running) return running();
   if (tab.location.kind === 'search' && tab.location.id.startsWith('branch:')) return void tab.back();
   if (tab.location.kind !== 'local') return toast(t('misc.notLocal'));
   const base = tab.location.path;
@@ -865,6 +780,8 @@ export async function branchView(selectedOnly = false) {
   tab.loading = true;
   // Navigating elsewhere meanwhile cancels it.
   const token = tab.location;
+  let stopped = false;
+  let stop: (() => void) | null = null;
   try {
     const done = await new Promise<{ truncated: boolean }>((resolve, reject) => {
       let op: number | null = null;
@@ -872,8 +789,16 @@ export async function branchView(selectedOnly = false) {
         if (tab.location !== token && op !== null) {
           void api.cancelOp(op);
           clearInterval(watch);
+          if (branchScans.get(tab) === stop) branchScans.delete(tab);
         }
       }, 200);
+      stop = () => {
+        stopped = true;
+        branchScans.delete(tab);
+        tab.loading = false;
+        if (op !== null) void api.cancelOp(op);
+      };
+      branchScans.set(tab, stop);
       api
         .searchStart(params, (ev) => {
           if (ev.type === 'hits') hits.push(...ev.items);
@@ -882,20 +807,26 @@ export async function branchView(selectedOnly = false) {
             resolve({ truncated: ev.truncated || (ev.cancelled && tab.location === token) });
           }
         })
-        .then((id) => (op = id))
+        .then((id) => {
+          op = id;
+          // Stopped before the backend handed out the op id.
+          if (stopped) void api.cancelOp(id);
+        })
         .catch((e) => {
           clearInterval(watch);
           reject(e);
         });
     });
-    if (tab.location !== token) return;
+    if (stopped || tab.location !== token) return;
     const label = t('branch.label', { name: baseName(base) || base });
     tab.showSearch(`branch:${base}:${Date.now()}`, label, hits, true, [base]);
     if (done.truncated) toast(t('branch.truncated', { n: limit.toLocaleString(localeTag()) }), 'info', 6000);
   } catch (e) {
     showError(e);
   } finally {
-    tab.loading = false;
+    if (branchScans.get(tab) === stop) branchScans.delete(tab);
+    // A new scan may already run after this one was stopped: leave it alone.
+    if (!branchScans.has(tab)) tab.loading = false;
   }
 }
 

@@ -85,7 +85,7 @@ export const commands: Command[] = [
 
   // Tools
   { id: 'search', label: 'cmd.search', run: A.search, keys: ['Alt+F7', 'Mod+F'], global: true },
-  { id: 'branchView', label: 'cmd.branchView', run: () => A.branchView(false), keys: mac(['Ctrl+B', 'Mod+B'], ['Ctrl+B']), checked: () => app.panel.location.kind === 'search' && app.panel.location.id.startsWith('branch:') },
+  { id: 'branchView', label: 'cmd.branchView', run: () => A.branchView(false), keys: mac(['Ctrl+B', 'Mod+B'], ['Ctrl+B']), checked: () => A.branchScanning(app.panel) || (app.panel.location.kind === 'search' && app.panel.location.id.startsWith('branch:')) },
   { id: 'branchViewSelected', label: 'cmd.branchViewSelected', run: () => A.branchView(true), keys: mac(['Ctrl+Shift+B', 'Mod+Shift+B'], ['Ctrl+Shift+B']) },
   { id: 'quickFind', label: 'cmd.quickFind', run: () => A.quickFind(), keys: ['Mod+P'], global: true },
   { id: 'palette', label: 'cmd.palette', run: () => A.quickFind('>'), keys: ['Mod+Shift+P'], global: true },
@@ -128,7 +128,6 @@ export const commands: Command[] = [
   { id: 'toggleRightClickSelect', label: 'cmd.toggleRightClickSelect', run: () => (settings.rightClickSelect = !settings.rightClickSelect), checked: () => settings.rightClickSelect },
   { id: 'refresh', label: 'cmd.refresh', run: () => app.panel.reload(), keys: ['Mod+R'] },
   { id: 'filter', label: 'cmd.filter', run: () => (app.panel.filterOpen = true), keys: ['Mod+S'] },
-  { id: 'dirBranch', label: 'cmd.dirBranch', run: A.toggleDirBranch, keys: ['Ctrl+B'], checked: () => A.isDirBranch(app.panel) },
 
   // Go
   { id: 'back', label: 'cmd.back', run: () => app.panel.back(), keys: both(isMac ? ['Mod+[', 'Alt+ArrowLeft'] : ['Alt+ArrowLeft']) },
@@ -442,7 +441,6 @@ export function buildMenu(): MenuNode[] {
       item('wrapNames'),
       item('quickView'),
       item('filter'),
-      item('dirBranch'),
       sep,
       item('toggleToolbar'),
       item('toggleDriveBar'),

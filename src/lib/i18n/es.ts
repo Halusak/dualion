@@ -978,7 +978,6 @@ export const es: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Paquete',
   'misc.renamed': 'Renombrado',
   'misc.undoNothing': 'No hay nada que deshacer',
-  'cmd.dirBranch': 'Mostrar archivos de la carpeta actual y subcarpetas',
   'cmd.moveTabToOtherSide': 'Mover pestaña al otro panel',
   'cmd.toggleRightClickSelect': 'Alternar selección de archivos con clic derecho',
   'settings.rightClickSelect': 'Seleccionar archivos con el botón derecho del ratón',

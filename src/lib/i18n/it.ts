@@ -978,7 +978,6 @@ export const it: Record<Key, string> & Record<string, string> = {
   'misc.packageHint': 'Pacchetto',
   'misc.renamed': 'Rinominato',
   'misc.undoNothing': 'Niente da annullare',
-  'cmd.dirBranch': 'Mostra i file nella cartella corrente e nelle sottocartelle',
   'cmd.moveTabToOtherSide': 'Sposta la scheda nell’altro pannello',
   'cmd.toggleRightClickSelect': 'Attiva/disattiva selezione file con clic destro',
   'settings.rightClickSelect': 'Seleziona i file con il tasto destro del mouse',
