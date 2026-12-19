@@ -21,6 +21,14 @@ export interface Settings {
   toolbarLabels: boolean;
   toolbarColors: boolean;
   toolbarLarge: boolean;
+  /** Weight of the interface font: 400 regular, 350 semilight, 300 light. */
+  fontWeight: number;
+  /** Every other row of the file lists a shade different. */
+  stripedRows: boolean;
+  /** Drive letter before the folder name in tab names (C: Users). */
+  tabDriveLetter: boolean;
+  /** Double-click on a tab closes it (otherwise renames it). */
+  tabDblClickClose: boolean;
   showHidden: boolean;
   showUp: boolean;
   /** Show the tab bar even with a single tab. */
@@ -104,6 +112,10 @@ export const defaultSettings = (): Settings => ({
   toolbarLabels: false,
   toolbarColors: false,
   toolbarLarge: false,
+  fontWeight: 350,
+  stripedRows: true,
+  tabDriveLetter: true,
+  tabDblClickClose: true,
   showHidden: false,
   showUp: true,
   alwaysShowTabs: true,

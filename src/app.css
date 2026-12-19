@@ -104,7 +104,7 @@
   --bg-window: #f3f3f3;
   --bg-chrome: #f3f3f3;
   --bg-panel: #ffffff;
-  --bg-row-alt: #ffffff;
+  --bg-row-alt: #f6f6f6;
   --bg-header: #ffffff;
   --bg-elevated: #f9f9f9;
   --bg-input: #ffffff;
@@ -136,7 +136,7 @@
   --bg-window: #202020;
   --bg-chrome: #202020;
   --bg-panel: #191919;
-  --bg-row-alt: #191919;
+  --bg-row-alt: #202020;
   --bg-header: #191919;
   --bg-elevated: #2b2b2b;
   --bg-input: rgba(255, 255, 255, 0.06);
@@ -193,6 +193,7 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   font-size: var(--fs);
+  font-weight: var(--fw, 400);
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;

@@ -210,7 +210,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="row"
-          class:alt={index % 2 === 1}
+          class:alt={settings.stripedRows && index % 2 === 1}
           class:cursor
           class:active
           class:marked

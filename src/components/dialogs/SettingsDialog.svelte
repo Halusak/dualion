@@ -159,11 +159,20 @@
           </select>
         </label>
         <label class="row">
+          <span>{t('settings.fontWeight')}</span>
+          <select class="input" bind:value={settings.fontWeight}>
+            <option value={400}>{t('fontWeight.regular')}</option>
+            <option value={350}>{t('fontWeight.semilight')}</option>
+            <option value={300}>{t('fontWeight.light')}</option>
+          </select>
+        </label>
+        <label class="row">
           <span>{t('settings.uiScale')}</span>
           <select class="input" bind:value={settings.uiScale}>
             {#each [90, 100, 110, 125, 150, 175, 200] as s (s)}<option value={s}>{s} %</option>{/each}
           </select>
         </label>
+        <label class="check"><input type="checkbox" bind:checked={settings.stripedRows} /> {t('settings.stripedRows')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.toolbarLarge} /> {t('settings.toolbarLarge')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.toolbarLabels} /> {t('settings.toolbarLabels')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.toolbarColors} /> {t('settings.toolbarColors')}</label>
@@ -197,6 +206,8 @@
         <label class="check"><input type="checkbox" bind:checked={settings.showHidden} /> {t('settings.showHidden')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.showUp} /> {t('settings.showUp')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.alwaysShowTabs} /> {t('settings.alwaysShowTabs')}</label>
+        <label class="check"><input type="checkbox" bind:checked={settings.tabDriveLetter} /> {t('settings.tabDriveLetter')}</label>
+        <label class="check"><input type="checkbox" bind:checked={settings.tabDblClickClose} /> {t('settings.tabDblClickClose')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.driveBar} /> {t('settings.driveBar')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.metaColumns} /> {t('settings.metaColumns')}</label>
         <label class="check"><input type="checkbox" bind:checked={settings.groupFiles} /> {t('settings.groupFiles')}</label>
