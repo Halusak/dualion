@@ -68,6 +68,7 @@ export const en = {
   'cmd.viewList': 'List',
   'cmd.viewIcons': 'Large Icons',
   'cmd.viewThumbs': 'Thumbnails',
+  'cmd.viewColumns': 'Columns',
   'cmd.sortName': 'Name',
   'cmd.sortExt': 'Extension',
   'cmd.sortSize': 'Size',

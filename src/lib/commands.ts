@@ -114,6 +114,7 @@ export const commands: Command[] = [
   { id: 'viewList', label: 'cmd.viewList', run: () => A.setView('list'), keys: ['Mod+2', ...(isWindows ? ['Ctrl+F1'] : [])], checked: () => app.panel.view === 'list' },
   { id: 'viewIcons', label: 'cmd.viewIcons', run: () => A.setView('icons'), keys: ['Mod+3'], checked: () => app.panel.view === 'icons' },
   { id: 'viewThumbs', label: 'cmd.viewThumbs', run: () => A.setView('thumbs'), keys: ['Mod+4'], checked: () => app.panel.view === 'thumbs' },
+  { id: 'viewColumns', label: 'cmd.viewColumns', run: () => A.setView('columns'), keys: ['Mod+5'], checked: () => app.panel.view === 'columns' },
   { id: 'sortName', label: 'cmd.sortName', run: () => A.setSort('name'), keys: mac(['Mod+Alt+1'], ['Ctrl+F3']), checked: () => app.panel.sortKey === 'name' },
   { id: 'sortExt', label: 'cmd.sortExt', run: () => A.setSort('ext'), keys: mac(['Mod+Alt+2'], ['Ctrl+F4']), checked: () => app.panel.sortKey === 'ext' },
   { id: 'sortDate', label: 'cmd.sortDate', run: () => A.setSort('mtime'), keys: mac(['Mod+Alt+3'], ['Ctrl+F5']), checked: () => app.panel.sortKey === 'mtime' },
@@ -166,7 +167,7 @@ export function keysOf(c: Command | undefined): string[] {
 /** Label with context for lists outside menus ("Sort By: Name"). */
 export function fullLabel(c: Command): string {
   if (c.id.startsWith('sort') && c.id !== 'sortReverse') return `${t('menu.sort')}: ${t(c.label)}`;
-  if (['viewDetails', 'viewList', 'viewIcons', 'viewThumbs'].includes(c.id)) return `${t('menu.view')}: ${t(c.label)}`;
+  if (['viewDetails', 'viewList', 'viewIcons', 'viewThumbs', 'viewColumns'].includes(c.id)) return `${t('menu.view')}: ${t(c.label)}`;
   return t(c.label);
 }
 
@@ -430,6 +431,7 @@ export function buildMenu(): MenuNode[] {
       item('viewList'),
       item('viewIcons'),
       item('viewThumbs'),
+      item('viewColumns'),
       sep,
       { type: 'submenu', label: t('menu.sort'), items: [item('sortName'), item('sortExt'), item('sortDate'), item('sortSize'), sep, item('sortReverse')] },
       sep,

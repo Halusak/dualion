@@ -67,6 +67,7 @@ export const fr: Record<Key, string> & Record<string, string> = {
   'cmd.viewList': 'Liste',
   'cmd.viewIcons': 'Grandes icônes',
   'cmd.viewThumbs': 'Vignettes',
+  'cmd.viewColumns': 'Colonnes',
   'cmd.sortName': 'Nom',
   'cmd.sortExt': 'Extension',
   'cmd.sortSize': 'Taille',

@@ -2,6 +2,7 @@
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Columns3 from '@lucide/svelte/icons/columns-3';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import GitCompare from '@lucide/svelte/icons/git-compare';
@@ -41,6 +42,7 @@
     { mode: 'list', cmd: 'viewList', label: 'cmd.viewList', icon: List },
     { mode: 'icons', cmd: 'viewIcons', label: 'cmd.viewIcons', icon: LayoutGrid },
     { mode: 'thumbs', cmd: 'viewThumbs', label: 'cmd.viewThumbs', icon: Image },
+    { mode: 'columns', cmd: 'viewColumns', label: 'cmd.viewColumns', icon: Columns3 },
   ];
 
   type Btn = { cmd: string; label: string; short: string; icon: typeof List; color?: string };

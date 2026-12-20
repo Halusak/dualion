@@ -15,6 +15,7 @@
   import { isMac } from './lib/platform';
   import { app, restoreSession, sessionSnapshot } from './lib/state/app.svelte';
   import { applySettings, settings, type Settings } from './lib/state/settings.svelte';
+  import { extraWatch, notifyDirChange } from './lib/state/changes.svelte';
   import { dialogOpen, openDialog, toast, ui } from './lib/state/ui.svelte';
   import { journalLabel, pushHistory } from './lib/state/history.svelte';
   import { indexConfig, semanticConfig, startIndex } from './lib/state/index.svelte';
@@ -82,7 +83,9 @@
       .map((t) => t.location)
       .filter((l) => l.kind === 'local')
       .map((l) => (l as { path: string }).path);
-    void api.watchDirs(dirs);
+    // Folders shown beside the current one (column view).
+    const extra = Object.values(extraWatch).flat();
+    void api.watchDirs([...new Set([...dirs, ...extra])]);
   });
 
   // Persist settings and session (debounced).
@@ -183,6 +186,7 @@
         for (const tab of app.visibleTabs()) {
           if (e.payload.touched.some((l) => sameLoc(l, tab.location))) void tab.reload();
         }
+        notifyDirChange(e.payload.touched.map(locKey));
       }),
     );
     unlisteners.push(
@@ -196,6 +200,7 @@
       listen<string[]>('fs-changed', (e) => {
         const keys = new Set(e.payload.map((p) => locKey({ kind: 'local', path: p })));
         for (const tab of app.visibleTabs()) if (keys.has(locKey(tab.location))) void tab.reload();
+        notifyDirChange(keys);
       }),
     );
     unlisteners.push(

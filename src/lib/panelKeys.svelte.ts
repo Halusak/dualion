@@ -81,6 +81,7 @@ export function panelKey(e: KeyboardEvent, tab: Tab): boolean {
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const grid = tab.view === 'icons' || tab.view === 'thumbs';
   const list = tab.view === 'list';
+  const columns = tab.view === 'columns';
 
   // Quick search keeps Up/Down for "previous / next match".
   if (quick.tab === tab) {
@@ -122,10 +123,20 @@ export function panelKey(e: KeyboardEvent, tab: Tab): boolean {
       case 'ArrowRight':
         if (grid) return move(tab.cursor + 1);
         if (list) return move(tab.cursor + m.rowsPerCol);
+        // Column view: into the folder under the cursor (files stay put).
+        if (columns && !e.shiftKey) {
+          const c = tab.current;
+          if (c?.isDir && !(c.flags & F.UP)) void A.openEntry(tab, c);
+          return true;
+        }
         return false;
       case 'ArrowLeft':
         if (grid) return move(tab.cursor - 1);
         if (list) return move(tab.cursor - m.rowsPerCol);
+        if (columns && !e.shiftKey) {
+          void tab.up();
+          return true;
+        }
         return false;
       case 'PageDown':
         return move(tab.cursor + Math.max(1, m.perPage - 1));

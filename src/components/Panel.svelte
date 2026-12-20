@@ -8,6 +8,7 @@
   import { settings } from '../lib/state/settings.svelte';
   import { dialogOpen, errorText, ui } from '../lib/state/ui.svelte';
   import DriveBar from './DriveBar.svelte';
+  import ColumnView from './ColumnView.svelte';
   import FileGrid from './FileGrid.svelte';
   import FileList from './FileList.svelte';
   import FilterBar from './FilterBar.svelte';
@@ -25,7 +26,7 @@
   // Both panels show or hide the tab bar together, so their lists stay aligned.
   const showTabs = $derived(settings.alwaysShowTabs || app.left.tabs.length > 1 || app.right.tabs.length > 1);
   const showQuickView = $derived(app.quickView && !active);
-  const dropHere = $derived(drag.active && drag.over?.side === side && !drag.over.entryKey && drag.from !== side);
+  const dropHere = $derived(drag.active && drag.over?.side === side && !drag.over.entryKey && !drag.over.folder && drag.from !== side);
 
   // Show the spinner only for slow loads to avoid flicker; name what is
   // happening when it takes longer.
@@ -93,10 +94,12 @@
     {:else}
       {#if tab.view === 'details'}
         <FileList {tab} {side} {active} />
+      {:else if tab.view === 'columns'}
+        <ColumnView {tab} {side} {active} />
       {:else}
         <FileGrid {tab} {side} {active} />
       {/if}
-      {#if tab.listing && tab.visible.length === 0 && !tab.loading}
+      {#if tab.listing && tab.visible.length === 0 && !tab.loading && tab.view !== 'columns'}
         <div class="empty">{tab.filter ? t('panel.noMatch') : t('panel.empty')}</div>
       {/if}
       {#if slow}

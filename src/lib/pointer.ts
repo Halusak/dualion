@@ -9,7 +9,7 @@ import { isMac } from './platform';
 import { app, type SideName } from './state/app.svelte';
 import { settings } from './state/settings.svelte';
 import type { Tab } from './state/tab.svelte';
-import { F, type Entry } from './types';
+import { F, type Entry, type Location } from './types';
 
 /** Double clicks are recognized here: the browser's dblclick needs a click
  *  count of exactly 2, so clicking into the next folder at the same spot
@@ -39,17 +39,35 @@ let rightSelectActive = false;
 
 /** Starts a file drag after the pointer crosses the movement threshold. */
 function watchItemDrag(e: PointerEvent, side: SideName, tab: Tab, entry: Entry, onClick?: () => void) {
+  watchDrag(
+    e,
+    entry.flags & F.UP ? null : (x, y) => startDrag(side, tab.isMarked(entry.key) ? tab.targets() : [entry], x, y),
+    () => !tab.renaming && onClick?.(),
+  );
+}
+
+/**
+ * An item of a column view side column (in folder `dir`): a click picks it,
+ * moving the pointer first drags it.
+ */
+export function sideItemPointerDown(e: PointerEvent, side: SideName, dir: Location, entry: Entry, onPick: () => void) {
+  if (e.button !== 0) return;
+  app.activeSide = side;
+  watchDrag(e, (x, y) => startDrag(side, [entry], x, y, dir), onPick);
+}
+
+/** Calls `begin` once the pointer moves past the threshold (a drag), otherwise `onClick` on release. */
+function watchDrag(e: PointerEvent, begin: ((x: number, y: number) => void) | null, onClick?: () => void) {
   const sx = e.clientX;
   const sy = e.clientY;
   let dragging = false;
   /** The window had the focus when the drag began (so losing it means another window came up). */
   let hadFocus = false;
   const move = (ev: PointerEvent) => {
-    if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6 && !(entry.flags & F.UP)) {
+    if (!dragging && begin && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
       dragging = true;
       hadFocus = document.hasFocus();
-      const items = tab.isMarked(entry.key) ? tab.targets() : [entry];
-      startDrag(side, items, ev.clientX, ev.clientY);
+      begin(ev.clientX, ev.clientY);
     }
     if (!dragging) return;
     // Outside: past the window edge, or another window in front (Alt+Tab
@@ -84,7 +102,7 @@ function watchItemDrag(e: PointerEvent, side: SideName, tab: Tab, entry: Entry, 
     if (dragging && drag.active) {
       if (ev) drag.move = wantsMove(ev);
       void endDrag();
-    } else if (!dragging && ev && !tab.renaming) {
+    } else if (!dragging && ev) {
       onClick?.();
     }
   };

@@ -67,6 +67,7 @@ export const sk: Record<Key, string> & Record<string, string> = {
   'cmd.viewList': 'Zoznam',
   'cmd.viewIcons': 'Veľké ikony',
   'cmd.viewThumbs': 'Náhľady',
+  'cmd.viewColumns': 'Stĺpce',
   'cmd.sortName': 'Názov',
   'cmd.sortExt': 'Prípona',
   'cmd.sortSize': 'Veľkosť',

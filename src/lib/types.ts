@@ -406,7 +406,7 @@ export type MenuNode =
   | { type: 'submenu'; label: string; items: MenuNode[]; role?: 'window' | 'help' | null }
   | { type: 'predefined'; name: string; label?: string | null };
 
-export type ViewMode = 'details' | 'list' | 'icons' | 'thumbs';
+export type ViewMode = 'details' | 'list' | 'icons' | 'thumbs' | 'columns';
 /** Built-in keys, or `m:<column>` for metadata columns. */
 export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | `m:${string}`;
 

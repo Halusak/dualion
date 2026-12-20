@@ -2,7 +2,7 @@
 // native file-drop handling) and drops of files from Finder / Explorer.
 
 import { api } from './api';
-import { childLoc, sameLoc } from './paths';
+import { childLoc, locKey, sameLoc } from './paths';
 import { isMac, platform } from './platform';
 import { app, type SideName } from './state/app.svelte';
 import { settings } from './state/settings.svelte';
@@ -14,11 +14,27 @@ export interface DropTarget {
   side: SideName;
   /** Folder entry under the pointer (drop into it), otherwise the panel folder. */
   entryKey: string | null;
+  /** A folder other than the panel's own (column view side columns), by `data-drop-loc`. */
+  folder?: Location;
+  /** `locKey` of `folder`, for highlighting. */
+  folderKey?: string;
+}
+
+/** Whether a folder can take dropped items (the panel's own listing rules). */
+export function droppable(loc: Location): boolean {
+  return loc.kind === 'local' || loc.kind === 'remote' || loc.kind === 'archive';
+}
+
+/** Attribute value marking an element as a drop target for `loc`. */
+export function dropAttr(loc: Location | null | undefined): string | undefined {
+  return loc && droppable(loc) ? JSON.stringify(loc) : undefined;
 }
 
 export const drag = $state<{
   active: boolean;
   from: SideName | null;
+  /** Folder the items come from (a side column's folder in the column view). */
+  dir: Location | null;
   items: Location[];
   names: string[];
   folders: boolean[];
@@ -26,7 +42,7 @@ export const drag = $state<{
   y: number;
   over: DropTarget | null;
   move: boolean;
-}>({ active: false, from: null, items: [], names: [], folders: [], x: 0, y: 0, over: null, move: false });
+}>({ active: false, from: null, dir: null, items: [], names: [], folders: [], x: 0, y: 0, over: null, move: false });
 
 /** Finds the panel/row under a viewport point using data attributes on the DOM. */
 export function targetAt(x: number, y: number): DropTarget | null {
@@ -34,6 +50,11 @@ export function targetAt(x: number, y: number): DropTarget | null {
   const panel = el?.closest<HTMLElement>('[data-side]');
   if (!panel) return null;
   const side = panel.dataset.side as SideName;
+  const other = el?.closest<HTMLElement>('[data-drop-loc]');
+  if (other && panel.contains(other)) {
+    const folder = JSON.parse(other.dataset.dropLoc!) as Location;
+    return { side, entryKey: null, folder, folderKey: locKey(folder) };
+  }
   const row = el?.closest<HTMLElement>('[data-key]');
   const key = row?.dataset.key ?? null;
   const tab = app.side(side).tab;
@@ -43,6 +64,7 @@ export function targetAt(x: number, y: number): DropTarget | null {
 }
 
 function destOf(t: DropTarget): Location | null {
+  if (t.folder) return t.folder;
   const tab = app.side(t.side).tab;
   if (t.entryKey) {
     const e = tab.visible.find((x) => x.key === t.entryKey);
@@ -53,11 +75,12 @@ function destOf(t: DropTarget): Location | null {
   return loc.kind === 'local' || loc.kind === 'remote' ? loc : null;
 }
 
-export function startDrag(from: SideName, entries: Entry[], x: number, y: number) {
-  const tab = app.side(from).tab;
+/** `dir`: the folder the entries are in, when not the panel's current one. */
+export function startDrag(from: SideName, entries: Entry[], x: number, y: number, dir: Location = app.side(from).tab.location) {
   drag.active = true;
   drag.from = from;
-  drag.items = entries.map((e) => childLoc(tab.location, e));
+  drag.dir = dir;
+  drag.items = entries.map((e) => childLoc(dir, e));
   drag.names = entries.map((e) => e.name);
   drag.folders = entries.map((e) => e.isDir && !(e.flags & F.UP));
   drag.x = x;
@@ -128,6 +151,7 @@ export async function endDrag() {
   const favoriteBar = el?.closest<HTMLElement>('[data-favorites-drop]');
   const move = drag.move;
   const from = drag.from;
+  const dir = drag.dir;
   drag.active = false;
   drag.over = null;
   drag.items = [];
@@ -143,7 +167,9 @@ export async function endDrag() {
   const dest = destOf(over);
   if (!dest) return;
   // Dropping onto the folder the items already live in does nothing.
-  if (!over.entryKey && from === over.side) return;
+  const own = !!from && sameLoc(dir, app.side(from).tab.location);
+  if (!over.entryKey && !over.folder && from === over.side && own) return;
+  if ((over.folder || !own) && sameLoc(dir, dest)) return;
   if (items.some((i) => sameLoc(i, dest))) return;
   const extracting = items[0].kind === 'archive';
   if (items[0].kind === 'archive') {
@@ -158,7 +184,7 @@ export async function endDrag() {
       options: { verify: settings.verify },
     });
     trackJob(id);
-    if (from && settings.unmarkAfterDrop) app.side(from).tab.unmarkAll();
+    if (from && own && settings.unmarkAfterDrop) app.side(from).tab.unmarkAll();
   } catch (e) {
     showError(e);
   }

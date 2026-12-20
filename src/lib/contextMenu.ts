@@ -216,7 +216,7 @@ export async function backgroundMenu(tab: Tab) {
     { cmd: 'selectAll' },
     { cmd: 'selectMask' },
     'sep',
-    { submenu: t('menu.view'), items: [{ cmd: 'viewDetails' }, { cmd: 'viewList' }, { cmd: 'viewIcons' }, { cmd: 'viewThumbs' }] },
+    { submenu: t('menu.view'), items: [{ cmd: 'viewDetails' }, { cmd: 'viewList' }, { cmd: 'viewIcons' }, { cmd: 'viewThumbs' }, { cmd: 'viewColumns' }] },
     { submenu: t('menu.sort'), items: [{ cmd: 'sortName' }, { cmd: 'sortExt' }, { cmd: 'sortDate' }, { cmd: 'sortSize' }, 'sep', { cmd: 'sortReverse' }] },
     { cmd: 'toggleHidden' },
     'sep',
