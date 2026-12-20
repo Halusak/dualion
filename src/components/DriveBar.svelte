@@ -113,6 +113,8 @@
   // Larger with the larger toolbar icons.
   const size = $derived(settings.toolbarLarge ? 24 : 16);
   const px = $derived(Math.round(size * dpr()));
+  // Line icons fill their box, unlike the padded shell drive icons, so draw them a bit smaller.
+  const netSize = $derived(Math.round(size * 0.85));
 </script>
 
 <div class="drives" class:large={settings.toolbarLarge} role="toolbar" aria-label={t(isWindows ? 'place.drivesWin' : 'place.drivesMac')}>
@@ -127,7 +129,7 @@
   {/each}
   <span class="sep"></span>
   <button title={t('drives.network')} tabindex="-1" onclick={network}>
-    {#if tab.location.kind === 'remote'}<Plug size={size - 1} />{:else}<Globe size={size - 1} />{/if}
+    {#if tab.location.kind === 'remote'}<Plug size={netSize} />{:else}<Globe size={netSize} />{/if}
     <span>{t('drives.network')}</span>
   </button>
 </div>

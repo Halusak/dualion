@@ -13,6 +13,8 @@
 
   let pointer: { x: number; y: number; location: HotlistItem['location']; moved: boolean } | null = null;
   let suppressClick = false;
+  /** A shortcut is being dragged to a new place. */
+  let dragging = $state(false);
   // Same sizes as the toolbar buttons next to it (36 px buttons with larger icons).
   const icon = $derived(settings.toolbarLarge ? 21 : 17);
   const img = $derived(settings.toolbarLarge ? 22 : 18);
@@ -45,6 +47,7 @@
     if (!pointer.moved && Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) > 6) {
       pointer.moved = true;
       suppressClick = true;
+      dragging = true;
     }
     if (!pointer.moved) return;
     const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
@@ -57,11 +60,12 @@
     window.removeEventListener('pointerup', pointerUp);
     window.removeEventListener('pointercancel', pointerUp);
     pointer = null;
+    dragging = false;
     setTimeout(() => (suppressClick = false), 0);
   }
 </script>
 
-<nav class="favorites" data-favorites-drop aria-label={t('cmd.hotlist')} class:drop={drag.active} class:large={settings.toolbarLarge}>
+<nav class="favorites" data-favorites-drop aria-label={t('cmd.hotlist')} class:drop={drag.active} class:large={settings.toolbarLarge} class:dragging>
   <button class="toggle icon-btn" class:on={settings.favoritesBarOpen} title={t('cmd.hotlist')} aria-label={t('cmd.hotlist')} aria-pressed={settings.favoritesBarOpen} onclick={() => (settings.favoritesBarOpen = !settings.favoritesBarOpen)}>
     <Star size={icon} strokeWidth={1.7} />
   </button>
@@ -119,9 +123,10 @@
     align-items: center;
     justify-content: center;
     padding: 0;
-    cursor: grab;
+    cursor: pointer;
   }
-  .favorite:active { cursor: grabbing; }
+  .toggle, .add { cursor: pointer; }
+  .favorites.dragging, .favorites.dragging .favorite { cursor: grabbing; }
   .favorite img { flex: none; object-fit: contain; }
   .toggle, .add { flex: none; width: 28px; height: 28px; }
   .favorites.large .favorite,

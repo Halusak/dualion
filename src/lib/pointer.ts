@@ -42,25 +42,43 @@ function watchItemDrag(e: PointerEvent, side: SideName, tab: Tab, entry: Entry, 
   const sx = e.clientX;
   const sy = e.clientY;
   let dragging = false;
+  /** The window had the focus when the drag began (so losing it means another window came up). */
+  let hadFocus = false;
   const move = (ev: PointerEvent) => {
     if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6 && !(entry.flags & F.UP)) {
       dragging = true;
+      hadFocus = document.hasFocus();
       const items = tab.isMarked(entry.key) ? tab.targets() : [entry];
       startDrag(side, items, ev.clientX, ev.clientY);
     }
     if (!dragging) return;
+    // Outside: past the window edge, or another window in front (Alt+Tab
+    // while dragging) — the pointer may still be within our window's rect.
+    if (hadFocus && !document.hasFocus()) return void lostFocus();
     const outside = ev.clientX < 0 || ev.clientY < 0 || ev.clientX >= window.innerWidth || ev.clientY >= window.innerHeight;
-    if (outside && drag.active && dragOutside()) {
-      up();
-      return;
-    }
+    if (outside && handOver()) return;
     moveDrag(ev);
   };
+  /** Continues the drag as a system drag, for other apps. */
+  const handOver = (): boolean => {
+    if (!dragging || !drag.active || !dragOutside()) return false;
+    up();
+    return true;
+  };
+  // Alt+Tab (or any other window coming to the front) during the drag: the
+  // mouse button is still down, so the system drag picks up from here.
+  // Files that cannot go to other apps (remote, in archives): stop, or the
+  // drop would land in our panel hidden behind the other window.
+  const lostFocus = () => {
+    if (dragging && drag.active && !handOver()) cancel();
+  };
+  const blur = () => lostFocus();
   const keys = (ev: KeyboardEvent) => dragKey(ev);
   const up = (ev?: PointerEvent) => {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', cancel);
+    window.removeEventListener('blur', blur);
     window.removeEventListener('keydown', keys, true);
     window.removeEventListener('keyup', keys, true);
     if (dragging && drag.active) {
@@ -71,12 +89,16 @@ function watchItemDrag(e: PointerEvent, side: SideName, tab: Tab, entry: Entry, 
     }
   };
   const cancel = () => {
+    // The webview gives up the pointer when another window takes over: hand
+    // the files to the system instead of dropping the drag.
+    if (handOver()) return;
     up();
     if (drag.active) cancelDrag();
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', cancel);
+  window.addEventListener('blur', blur);
   window.addEventListener('keydown', keys, true);
   window.addEventListener('keyup', keys, true);
 }
@@ -120,7 +142,8 @@ export function itemPointerDown(e: PointerEvent, side: SideName, tab: Tab, entry
     const sy = e.clientY;
     let lastX = sx;
     let lastY = sy;
-    const visitedKeys = new Set<string>([entry.key]);
+    /** Row reached last: a fast move jumps rows, so everything from here on is marked. */
+    let lastIdx = index;
 
     let scrollInterval: ReturnType<typeof setInterval> | null = null;
     const stopAutoScroll = () => {
@@ -157,17 +180,13 @@ export function itemPointerDown(e: PointerEvent, side: SideName, tab: Tab, entry
       if (!panel || panel.dataset.side !== side) return;
       const row = el?.closest<HTMLElement>('[data-key]');
       if (!row?.dataset.key) return;
-      const key = row.dataset.key;
-      if (visitedKeys.has(key)) return;
-      visitedKeys.add(key);
-      const idx = tab.index.get(key);
-      if (idx !== undefined) {
-        const item = tab.visible[idx];
-        if (item && !(item.flags & F.UP)) {
-          tab.setMarks([key], targetMark);
-          tab.setCursor(idx);
-        }
-      }
+      const idx = tab.index.get(row.dataset.key);
+      if (idx === undefined || idx === lastIdx) return;
+      const [from, to] = idx > lastIdx ? [lastIdx + 1, idx] : [idx, lastIdx - 1];
+      const keys = tab.visible.slice(from, to + 1).flatMap((item) => (item.flags & F.UP ? [] : [item.key]));
+      if (keys.length) tab.setMarks(keys, targetMark);
+      tab.setCursor(idx);
+      lastIdx = idx;
     };
 
     const checkScroll = (x: number, y: number) => {
