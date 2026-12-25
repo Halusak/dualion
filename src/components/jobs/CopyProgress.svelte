@@ -59,6 +59,9 @@
     <div class="block">
       <div class="line">
         <span class="name ellipsis" title={job.current}>{job.current ? baseName(job.current) : jobStatus(job)}</span>
+        {#if job.parallel > 1}
+          <span class="muted par">· {t('progress.parallel', { n: job.parallel })}</span>
+        {/if}
         {#if job.currentSize > 0}
           <span class="num muted">{size(job.currentDone)} / {size(job.currentSize)}</span>
         {/if}
@@ -147,6 +150,9 @@
   .num {
     flex: none;
     font-variant-numeric: tabular-nums;
+  }
+  .par {
+    white-space: nowrap;
   }
   .stats {
     display: grid;

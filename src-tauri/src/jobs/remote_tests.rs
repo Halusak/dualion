@@ -8,6 +8,9 @@
 //! - `DUALION_RCLONE=<remote>`, `DUALION_ADB_SERIAL=emulator-5554`, `DUALION_DOCKER=<container>`
 //!
 //! `cargo test e2e -- --ignored --nocapture`
+//!
+//! `ftp_bench` measures upload and download of 200 small files and one large
+//! one; it needs `DUALION_FTP` like the others.
 
 use super::*;
 use crate::remote::{Protocol, RemoteConfig, Registry};
@@ -106,6 +109,77 @@ fn ftp(var: &str, protocol: Protocol) {
 #[ignore]
 fn ftp_e2e_plain() {
     ftp("DUALION_FTP", Protocol::Ftp);
+}
+
+/// Rough upload/download benchmark; prints what it measured:
+/// `DUALION_FTP=127.0.0.1:2121 cargo test ftp_bench -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn ftp_bench() {
+    let Some(addr) = env("DUALION_FTP") else { return };
+    let (host, port) = hostport(&addr);
+    let cfg = RemoteConfig { protocol: Protocol::Ftp, host, port, username: "jan".into(), password: "tajne".into(), passive: true, ..Default::default() };
+    let reg = Arc::new(Registry::default());
+    let mgr = JobManager::new(Arc::new(|_, _| {}), reg.clone());
+    let conn = reg.open(cfg).expect("connect");
+    let session = conn.session.clone();
+    let s = reg.get(&session).unwrap();
+    let remote = |p: &str| Location::Remote { session: session.clone(), path: p.to_string() };
+    let dir = format!("/bench-{}", uuid::Uuid::new_v4().simple());
+    s.fs().mkdir(&dir).unwrap();
+
+    let local = std::env::temp_dir().join(format!("dualion-bench-{}", uuid::Uuid::new_v4()));
+    let small = local.join("small");
+    fs::create_dir_all(&small).unwrap();
+    for i in 0..200 {
+        fs::write(small.join(format!("f{i:03}.txt")), vec![b'x'; 4096]).unwrap();
+    }
+    let big = local.join("big");
+    fs::create_dir_all(&big).unwrap();
+    fs::write(big.join("one.bin"), vec![7u8; 64 << 20]).unwrap();
+
+    for (what, src) in [("200 small files", &small), ("one 64 MiB file", &big)] {
+        let t = Instant::now();
+        let r = job(&mgr, JobOp::Copy, vec![Location::local(path_str(src))], Some(remote(&dir)), None);
+        assert_eq!(r.status, JobStatus::Done, "upload {what}: {:?}", r.error);
+        let up = t.elapsed();
+        let back = local.join(format!("back-{}", r.id));
+        fs::create_dir_all(&back).unwrap();
+        let name = src.file_name().unwrap().to_string_lossy();
+        let t = Instant::now();
+        let r = job(&mgr, JobOp::Copy, vec![remote(&crate::remote::join(&dir, &name))], Some(Location::local(path_str(&back))), None);
+        assert_eq!(r.status, JobStatus::Done, "download {what}: {:?}", r.error);
+        let mb = r.total_bytes as f64 / (1024.0 * 1024.0);
+        println!(
+            "{what}: up {:.2} s ({:.1} MB/s), down {:.2} s ({:.1} MB/s)",
+            up.as_secs_f64(),
+            mb / up.as_secs_f64(),
+            t.elapsed().as_secs_f64(),
+            mb / t.elapsed().as_secs_f64()
+        );
+    }
+
+    // Again over the top: conflicts while several files are in flight.
+    let t = Instant::now();
+    let id = mgr
+        .enqueue(JobRequest {
+            op: JobOp::Copy,
+            sources: vec![Location::local(path_str(&small))],
+            dest: Some(remote(&dir)),
+            new_name: None,
+            options: JobOptions { conflict: ConflictPolicy::Overwrite, verify: true, to_trash: false, ..Default::default() },
+            queue: None,
+        })
+        .unwrap();
+    let r = wait(&mgr, id);
+    assert_eq!(r.status, JobStatus::Done, "overwrite: {:?}", r.error);
+    assert_eq!(r.skipped, 0);
+    println!("200 small files again (overwrite): {:.2} s", t.elapsed().as_secs_f64());
+
+    let r = job(&mgr, JobOp::Delete, vec![remote(&dir)], None, None);
+    assert_eq!(r.status, JobStatus::Done, "delete: {:?}", r.error);
+    reg.close(&session);
+    fs::remove_dir_all(&local).unwrap();
 }
 
 #[test]

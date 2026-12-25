@@ -650,6 +650,7 @@ export const en = {
   'progress.background': 'Background',
   'progress.toQueue': 'To Queue',
   'progress.total': 'Total',
+  'progress.parallel': '{n} files at once',
   'progress.close': 'Close',
   'jobs.st.queued': 'Waiting in queue',
   'jobs.st.scanning': 'Preparing…',

@@ -636,6 +636,7 @@ export const es: Record<Key, string> & Record<string, string> = {
   'progress.background': 'Segundo plano',
   'progress.toQueue': 'A la cola',
   'progress.total': 'Total',
+  'progress.parallel': '{n} archivos a la vez',
   'progress.close': 'Cerrar',
   'jobs.st.queued': 'En cola',
   'jobs.st.scanning': 'Preparando…',

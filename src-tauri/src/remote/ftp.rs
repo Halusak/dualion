@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use suppaftp::list::{File as FtpFile, ListParser};
 use suppaftp::native_tls::TlsConnector;
@@ -253,6 +254,14 @@ impl RemoteFs for FtpRemote {
         let (y, mo, d, h, mi, s) = crate::util::utc_parts(mtime);
         let cmd = format!("MFMT {y:04}{mo:02}{d:02}{h:02}{mi:02}{s:02} {path}");
         let _ = self.run(|c, _| c.custom_command(cmd.clone(), &[suppaftp::Status::File]).map(|_| ()).map_err(AppError::from));
+    }
+    fn parallel(&self) -> Option<Arc<dyn RemoteFs>> {
+        // A second control connection with its own data connections. Servers
+        // often cap how many a user may hold; failing is fine, the transfer
+        // then runs with the connections it got.
+        let conn = connect(&self.cfg).ok()?;
+        let mlsd = *self.mlsd.lock();
+        Some(Arc::new(Self { cfg: self.cfg.clone(), conn: Mutex::new(Some(conn)), mlsd: Mutex::new(mlsd) }))
     }
     fn keepalive(&self) {
         if let Some(mut guard) = self.conn.try_lock() {

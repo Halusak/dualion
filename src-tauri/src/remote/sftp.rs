@@ -194,7 +194,28 @@ fn expand(p: &str) -> PathBuf {
 
 pub struct SftpRemote {
     sftp: SftpSession,
-    ssh: Mutex<Option<Handle>>,
+    /// Shared with the parallel transfer workers, which open their own SFTP
+    /// channel on this one SSH connection.
+    ssh: Arc<Handle>,
+    /// Only the session that signed in hangs up the SSH connection.
+    owns: bool,
+}
+
+/// SFTP session on an existing SSH connection (one per transfer worker).
+fn session_on(ssh: &Handle) -> AppResult<SftpSession> {
+    block_on(async {
+        let channel = ssh.channel_open_session().await.map_err(ssh_err)?;
+        channel.request_subsystem(true, "sftp").await.map_err(ssh_err)?;
+        let sftp = SftpSession::new_with_config(channel.into_stream(), sftp_config()).await.map_err(sftp_err)?;
+        sftp.set_timeout(60);
+        Ok(sftp)
+    })
+}
+
+/// More requests in flight than the default 16: each one costs a round trip,
+/// so this is what decides the transfer rate.
+fn sftp_config() -> russh_sftp::client::Config {
+    russh_sftp::client::Config { max_concurrent_reads: 64, max_concurrent_writes: 64, ..Default::default() }
 }
 
 impl SftpRemote {
@@ -209,6 +230,10 @@ impl SftpRemote {
                 inactivity_timeout: None,
                 keepalive_interval: Some(Duration::from_secs(30)),
                 keepalive_max: 4,
+                // Transfers are limited by how much may be in flight on the
+                // channel; 2 MiB (the default) caps throughput on links with
+                // a high round trip time.
+                window_size: 16 * 1024 * 1024,
                 ..Default::default()
             };
             let connecting = russh::client::connect(Arc::new(config), (host.as_str(), port), client);
@@ -229,10 +254,10 @@ impl SftpRemote {
             authenticate(&mut h, cfg).await?;
             let channel = h.channel_open_session().await.map_err(ssh_err)?;
             channel.request_subsystem(true, "sftp").await.map_err(ssh_err)?;
-            let sftp = SftpSession::new(channel.into_stream()).await.map_err(sftp_err)?;
+            let sftp = SftpSession::new_with_config(channel.into_stream(), sftp_config()).await.map_err(sftp_err)?;
             sftp.set_timeout(60);
             let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
-            Ok((Self { sftp, ssh: Mutex::new(Some(h)) }, home))
+            Ok((Self { sftp, ssh: Arc::new(h), owns: true }, home))
         })
     }
 
@@ -311,10 +336,16 @@ impl RemoteFs for SftpRemote {
         let attrs = FileAttributes { atime: Some(secs), mtime: Some(secs), ..FileAttributes::empty() };
         let _ = block_on(self.sftp.set_metadata(path, attrs));
     }
+    fn parallel(&self) -> Option<Arc<dyn RemoteFs>> {
+        // A second SFTP channel on the same SSH connection: no new handshake,
+        // no new sign-in, and the server treats it as its own session.
+        let sftp = session_on(&self.ssh).ok()?;
+        Some(Arc::new(Self { sftp, ssh: self.ssh.clone(), owns: false }))
+    }
     fn close(&self) {
         let _ = block_on(self.sftp.close());
-        if let Some(h) = self.ssh.lock().take() {
-            let _ = block_on(h.disconnect(russh::Disconnect::ByApplication, "", "en"));
+        if self.owns {
+            let _ = block_on(self.ssh.disconnect(russh::Disconnect::ByApplication, "", "en"));
         }
     }
 }

@@ -185,12 +185,17 @@ pub struct JobSnapshot {
     /// Size of the file being transferred and how much of it is done.
     pub current_size: u64,
     pub current_done: u64,
+    /// How many files are being transferred at once (parallel workers).
+    pub parallel: usize,
     pub speed: f64,
     pub eta: Option<u64>,
     pub error: Option<AppError>,
     pub skipped: u64,
     pub errors: u64,
     pub prompt: Option<Prompt>,
+    /// Counts the prompts the job has raised; lets the UI tell a new question
+    /// from a snapshot that still carries the one just answered.
+    pub prompt_seq: u64,
     pub created: i64,
     pub started: Option<i64>,
     pub finished: Option<i64>,
@@ -208,19 +213,34 @@ pub struct JobDone {
     pub undo: Vec<undo::UndoAction>,
 }
 
+/// One file being transferred. Parallel copy workers each have their own
+/// slot, so per-file progress stays right while several files move at once.
+#[derive(Clone, Default)]
+struct Active {
+    path: String,
+    size: u64,
+    done: u64,
+    /// Transfers are numbered; the oldest running one is the one shown.
+    seq: u64,
+    /// Still running: finished slots stay until the worker takes a new file,
+    /// so the progress window keeps showing the last file instead of blinking.
+    busy: bool,
+}
+
 struct Progress {
     status: JobStatus,
     total_bytes: u64,
     done_bytes: u64,
     total_files: u64,
     done_files: u64,
-    current: String,
-    cur_size: u64,
-    cur_start: u64,
+    /// Files in flight, by worker slot.
+    active: Vec<Option<Active>>,
+    seq: u64,
     error: Option<AppError>,
     skipped: u64,
     errors: u64,
     prompt: Option<Prompt>,
+    prompt_seq: u64,
     started: Option<i64>,
     finished: Option<i64>,
     speed: f64,
@@ -235,6 +255,30 @@ struct CtlState {
 
 /// How many source paths a snapshot lists.
 pub const MAX_SOURCES: usize = 200;
+
+std::thread_local! {
+    /// Progress slot of the running thread: parallel copy workers report
+    /// their own file, everything else uses slot 0.
+    static SLOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Called once by a transfer worker when it starts.
+pub fn set_slot(i: usize) {
+    SLOT.with(|s| s.set(i));
+}
+
+fn slot() -> usize {
+    SLOT.with(|s| s.get())
+}
+
+/// The file this thread was working on is done with (kept on screen until the
+/// thread picks up the next one).
+fn finish_slot(p: &mut Progress) {
+    if let Some(Some(a)) = p.active.get_mut(slot()) {
+        a.busy = false;
+        a.done = a.size;
+    }
+}
 
 pub struct Job {
     pub id: u64,
@@ -277,10 +321,6 @@ impl Job {
         self.cv.notify_all();
     }
 
-    pub fn snapshot_done_bytes(&self) -> u64 {
-        self.progress.lock().done_bytes
-    }
-
     fn snapshot(&self) -> JobSnapshot {
         let mut p = self.progress.lock();
         let now = Instant::now();
@@ -294,6 +334,16 @@ impl Job {
             p.speed = 0.0;
             p.rate.reset();
         }
+        // The oldest file still being transferred, or the last one there was.
+        let shown = p
+            .active
+            .iter()
+            .flatten()
+            .filter(|a| a.busy)
+            .min_by_key(|a| a.seq)
+            .or_else(|| p.active.iter().flatten().max_by_key(|a| a.seq))
+            .cloned();
+        let shown = shown.as_ref();
         JobSnapshot {
             id: self.id,
             op: self.req.op,
@@ -310,15 +360,17 @@ impl Job {
             done_bytes: p.done_bytes,
             total_files: p.total_files,
             done_files: p.done_files,
-            current: p.current.clone(),
-            current_size: p.cur_size,
-            current_done: p.done_bytes.saturating_sub(p.cur_start).min(p.cur_size),
+            current: shown.map(|a| a.path.clone()).unwrap_or_default(),
+            current_size: shown.map(|a| a.size).unwrap_or(0),
+            current_done: shown.map(|a| a.done.min(a.size)).unwrap_or(0),
+            parallel: p.active.iter().flatten().filter(|a| a.busy).count(),
             speed: p.speed,
             eta,
             error: p.error.clone(),
             skipped: p.skipped,
             errors: p.errors,
             prompt: p.prompt.clone(),
+            prompt_seq: p.prompt_seq,
             created: self.created,
             started: p.started,
             finished: p.finished,
@@ -344,6 +396,8 @@ pub struct JobCtx<'a> {
     skip_all_errors: AtomicBool,
     conflict: Mutex<ConflictPolicy>,
     throttle: Mutex<(Instant, u64)>,
+    /// One question at a time: parallel transfer workers take turns.
+    asking: Mutex<()>,
 }
 
 impl<'a> JobCtx<'a> {
@@ -354,6 +408,7 @@ impl<'a> JobCtx<'a> {
             skip_all_errors: AtomicBool::new(false),
             conflict: Mutex::new(job.req.options.conflict),
             throttle: Mutex::new((Instant::now(), 0)),
+            asking: Mutex::new(()),
         }
     }
 
@@ -423,7 +478,14 @@ impl<'a> JobCtx<'a> {
     }
 
     pub fn add_bytes(&self, n: u64) {
-        self.job.progress.lock().done_bytes += n;
+        {
+            let mut p = self.job.progress.lock();
+            p.done_bytes += n;
+            let slot = slot();
+            if let Some(Some(a)) = p.active.get_mut(slot) {
+                a.done += n;
+            }
+        }
         self.touch();
         if let Some(limit) = self.job.req.options.speed_limit.filter(|l| *l > 0) {
             self.throttle(n, limit);
@@ -433,6 +495,16 @@ impl<'a> JobCtx<'a> {
     pub fn sub_bytes(&self, n: u64) {
         let mut p = self.job.progress.lock();
         p.done_bytes = p.done_bytes.saturating_sub(n);
+        let slot = slot();
+        if let Some(Some(a)) = p.active.get_mut(slot) {
+            a.done = a.done.saturating_sub(n);
+        }
+    }
+
+    /// Bytes counted so far for the file this thread is transferring.
+    pub fn file_bytes(&self) -> u64 {
+        let p = self.job.progress.lock();
+        p.active.get(slot()).and_then(|a| a.as_ref()).map(|a| a.done).unwrap_or(0)
     }
 
     fn throttle(&self, n: u64, limit: u64) {
@@ -452,7 +524,11 @@ impl<'a> JobCtx<'a> {
     }
 
     pub fn file_done(&self) {
-        self.job.progress.lock().done_files += 1;
+        {
+            let mut p = self.job.progress.lock();
+            p.done_files += 1;
+            finish_slot(&mut p);
+        }
         self.touch();
     }
 
@@ -462,6 +538,7 @@ impl<'a> JobCtx<'a> {
         p.done_bytes += bytes;
         p.done_files += 1;
         p.skipped += 1;
+        finish_slot(&mut p);
         drop(p);
         self.touch();
     }
@@ -472,22 +549,28 @@ impl<'a> JobCtx<'a> {
 
     /// Starts the transfer of one file (`size` bytes; 0 = no per-file progress).
     pub fn begin_file(&self, s: &str, size: u64) {
+        let slot = slot();
         let mut p = self.job.progress.lock();
-        if p.current != s {
-            p.current.clear();
-            p.current.push_str(s);
+        p.seq += 1;
+        let seq = p.seq;
+        if p.active.len() <= slot {
+            p.active.resize(slot + 1, None);
         }
-        p.cur_size = size;
-        p.cur_start = p.done_bytes;
+        p.active[slot] = Some(Active { path: s.to_string(), size, done: 0, seq, busy: true });
         drop(p);
         self.touch();
     }
 
     /// Blocks the worker until the user answers the prompt (or cancels the job).
     pub fn ask(&self, prompt: Prompt) -> AppResult<Answer> {
+        let _turn = self.asking.lock();
+        if self.job.cancel.load(Ordering::Relaxed) {
+            return Err(AppError::cancelled());
+        }
         {
             let mut p = self.job.progress.lock();
             p.prompt = Some(prompt);
+            p.prompt_seq += 1;
             p.status = JobStatus::Waiting;
         }
         self.touch();
@@ -662,13 +745,13 @@ impl JobManager {
                 done_bytes: 0,
                 total_files: 0,
                 done_files: 0,
-                current: String::new(),
-                cur_size: 0,
-                cur_start: 0,
+                active: Vec::new(),
+                seq: 0,
                 error: None,
                 skipped: 0,
                 errors: 0,
                 prompt: None,
+                prompt_seq: 0,
                 started: None,
                 finished: None,
                 speed: 0.0,
@@ -753,7 +836,7 @@ impl JobManager {
                     }
                     p.prompt = None;
                     p.finished = Some(now_ms());
-                    p.current.clear();
+                    p.active.clear();
                     p.status
                 };
                 mgr.dirty.store(true, Ordering::Relaxed);

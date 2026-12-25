@@ -238,6 +238,12 @@ pub trait RemoteFs: Send + Sync {
     fn reader(&self, path: &str) -> AppResult<Box<dyn ReadStream + '_>>;
     fn writer(&self, path: &str) -> AppResult<Box<dyn WriteStream + '_>>;
     fn set_mtime(&self, _path: &str, _mtime: i64) {}
+    /// A second, independent connection for transferring files side by side.
+    /// `None` when the protocol cannot do it or has nothing to gain (HTTP
+    /// based protocols pool their connections themselves).
+    fn parallel(&self) -> Option<Arc<dyn RemoteFs>> {
+        None
+    }
     /// Called every ~45 s on idle sessions.
     fn keepalive(&self) {}
     fn close(&self) {}
@@ -467,6 +473,17 @@ impl Registry {
         Ok(Connected { session: id, label, path, welcome })
     }
 
+    /// Registers an already built file system (tests).
+    #[cfg(test)]
+    pub fn insert(&self, fs: Arc<dyn RemoteFs>) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        // Not FTP: a job would open its own connection for that.
+        let cfg = RemoteConfig { protocol: Protocol::Sftp, ..Default::default() };
+        let session = Arc::new(Session { id: id.clone(), label: "test://fake".into(), cfg, fs, last_used: Mutex::new(Instant::now()) });
+        self.sessions.lock().insert(id.clone(), session);
+        id
+    }
+
     pub fn get(&self, id: &str) -> AppResult<Arc<Session>> {
         self.sessions.lock().get(id).cloned().ok_or_else(|| AppError::new(ErrorCode::FtpConnect, "The connection is closed"))
     }
@@ -493,21 +510,61 @@ impl Registry {
 // Job engine adapter
 // ---------------------------------------------------------------------------
 
+type Listings = HashMap<String, Vec<(String, Meta)>>;
+
 /// [`Vfs`] over a [`RemoteFs`], caching listings for the duration of a job.
+/// Parallel transfer workers are clones with their own connection and the
+/// same cache.
 pub struct RemoteVfs {
     fs: Arc<dyn RemoteFs>,
     id: String,
-    cache: Mutex<HashMap<String, Vec<(String, Meta)>>>,
+    cache: Arc<Mutex<Listings>>,
+    /// A worker's connection is ours to hang up; the panel's is not.
+    worker: bool,
 }
 
 impl RemoteVfs {
     pub fn new(fs: Arc<dyn RemoteFs>, session: &str) -> Self {
-        Self { fs, id: format!("remote:{session}"), cache: Mutex::new(HashMap::new()) }
+        Self { fs, id: format!("remote:{session}"), cache: Arc::new(Mutex::new(HashMap::new())), worker: false }
     }
 
+    /// Drops one name from its parent's cached listing. Dropping the whole
+    /// listing would make every following `stat` re-list the folder, which on
+    /// FTP means a data connection per copied file.
     fn forget(&self, path: &str) {
-        if let Some(p) = parent(path) {
-            self.cache.lock().remove(&p);
+        let Some(p) = parent(path) else { return };
+        let name = file_name(path);
+        let mut cache = self.cache.lock();
+        if let Some(list) = cache.get_mut(&p) {
+            list.retain(|(n, _)| n != name);
+        }
+        cache.remove(path);
+    }
+
+    /// What the cached listing says about `path` (no request to the server).
+    fn cached_meta(&self, path: &str) -> Option<Meta> {
+        let p = parent(path)?;
+        let name = file_name(path);
+        let cache = self.cache.lock();
+        cache.get(&p)?.iter().find(|(n, _)| n == name).map(|(_, m)| *m)
+    }
+
+    /// Records a name we just created, so the parent listing stays usable.
+    /// `meta` is what we know; sizes/times of files are filled in later only
+    /// if someone asks the server again.
+    fn created(&self, path: &str, meta: Meta) {
+        let Some(p) = parent(path) else { return };
+        let name = file_name(path).to_string();
+        let mut cache = self.cache.lock();
+        if meta.is_dir {
+            // A folder we just made is empty; no need to ask the server.
+            cache.insert(path.to_string(), Vec::new());
+        }
+        if let Some(list) = cache.get_mut(&p) {
+            match list.iter_mut().find(|(n, _)| *n == name) {
+                Some(e) => e.1 = meta,
+                None => list.push((name, meta)),
+            }
         }
     }
 }
@@ -546,8 +603,9 @@ impl Vfs for RemoteVfs {
         Ok(list)
     }
     fn mkdir(&self, path: &str) -> AppResult<()> {
-        self.forget(path);
-        self.fs.mkdir(path).map_err(|e| e.with_path(path))
+        self.fs.mkdir(path).map_err(|e| e.with_path(path))?;
+        self.created(path, dir_meta());
+        Ok(())
     }
     fn remove_file(&self, path: &str) -> AppResult<()> {
         self.forget(path);
@@ -559,20 +617,44 @@ impl Vfs for RemoteVfs {
         self.fs.remove_dir(path).map_err(|e| e.with_path(path))
     }
     fn rename(&self, from: &str, to: &str) -> AppResult<()> {
+        let was = self.cached_meta(from);
+        self.fs.rename(from, to).map_err(|e| if e.code == ErrorCode::CrossesDevices { e } else { e.with_path(from) })?;
         self.forget(from);
-        self.forget(to);
-        self.fs.rename(from, to).map_err(|e| if e.code == ErrorCode::CrossesDevices { e } else { e.with_path(from) })
+        match was {
+            Some(m) => self.created(to, m),
+            None => self.forget(to),
+        }
+        Ok(())
     }
     fn reader(&self, path: &str) -> AppResult<Box<dyn ReadStream + '_>> {
         self.fs.reader(path).map_err(|e| e.with_path(path))
     }
     fn writer(&self, path: &str) -> AppResult<Box<dyn WriteStream + '_>> {
-        self.forget(path);
-        self.fs.writer(path).map_err(|e| e.with_path(path))
+        let w = self.fs.writer(path).map_err(|e| e.with_path(path))?;
+        // The file exists from now on; its size and time stay unknown (asking
+        // the server per file is what makes uploads slow).
+        self.created(path, Meta { is_dir: false, is_link: false, size: 0, mtime: 0 });
+        Ok(w)
     }
     fn set_mtime(&self, path: &str, mtime: i64) {
         if mtime > 0 {
             self.fs.set_mtime(path, mtime);
+        }
+    }
+    fn worker(&self) -> Option<Box<dyn Vfs>> {
+        let fs = self.fs.parallel()?;
+        Some(Box::new(Self { fs, id: self.id.clone(), cache: self.cache.clone(), worker: true }))
+    }
+    fn close(&self) {
+        if self.worker {
+            self.fs.close();
+        }
+    }
+    fn invalidate(&self, path: &str) {
+        let mut cache = self.cache.lock();
+        cache.remove(path);
+        if let Some(p) = parent(path) {
+            cache.remove(&p);
         }
     }
 }
@@ -723,5 +805,79 @@ mod tests {
         assert_eq!(cfg.root_label(), "cloud.example.com");
         let cfg = source_config(Protocol::Adb, "emulator-5554", "Pixel 9a");
         assert_eq!((cfg.label().as_str(), cfg.root_label().as_str()), ("adb://Pixel 9a", "Pixel 9a"));
+    }
+
+    /// Counts the listings a `RemoteVfs` asks for.
+    struct CountingFs {
+        names: Vec<String>,
+        lists: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RemoteFs for CountingFs {
+        fn list(&self, _path: &str) -> AppResult<Vec<Entry>> {
+            self.lists.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(self.names.iter().map(|n| entry(n.clone(), false, 7, 0, 0o644, false)).collect())
+        }
+        fn mkdir(&self, _path: &str) -> AppResult<()> {
+            Ok(())
+        }
+        fn remove_file(&self, _path: &str) -> AppResult<()> {
+            Ok(())
+        }
+        fn remove_dir(&self, _path: &str) -> AppResult<()> {
+            Ok(())
+        }
+        fn rename(&self, _from: &str, _to: &str) -> AppResult<()> {
+            Ok(())
+        }
+        fn reader(&self, _path: &str) -> AppResult<Box<dyn ReadStream + '_>> {
+            Ok(Box::new(PlainReader(std::io::empty())))
+        }
+        fn writer(&self, _path: &str) -> AppResult<Box<dyn WriteStream + '_>> {
+            Ok(Box::new(NullWriter))
+        }
+    }
+
+    struct NullWriter;
+    impl std::io::Write for NullWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl WriteStream for NullWriter {
+        fn finish(self: Box<Self>) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
+    /// Uploading must not re-list the destination for every file.
+    #[test]
+    fn writing_keeps_the_listing_cache() {
+        let fs = Arc::new(CountingFs { names: vec!["old.txt".into()], lists: Default::default() });
+        let vfs = RemoteVfs::new(fs.clone(), "s1");
+        let lists = || fs.lists.load(std::sync::atomic::Ordering::Relaxed);
+
+        assert!(vfs.stat("/up/old.txt", false).unwrap().is_some());
+        assert_eq!(lists(), 1);
+        for i in 0..5 {
+            let path = format!("/up/new{i}.txt");
+            assert!(vfs.stat(&path, false).unwrap().is_none());
+            drop(vfs.writer(&path).unwrap());
+        }
+        assert_eq!(lists(), 1, "one listing for the whole upload");
+        // Files written in this job are known to exist (a second source with
+        // the same name must still be reported as a conflict).
+        assert!(vfs.stat("/up/new3.txt", false).unwrap().is_some());
+        // A new folder is empty; no need to ask.
+        vfs.mkdir("/up/sub").unwrap();
+        assert!(vfs.read_dir("/up/sub").unwrap().is_empty());
+        assert_eq!(lists(), 1);
+        // `invalidate` (used before verifying a transfer) goes to the server.
+        vfs.invalidate("/up/new3.txt");
+        assert_eq!(vfs.stat("/up/new3.txt", false).unwrap(), None);
+        assert_eq!(lists(), 2);
     }
 }

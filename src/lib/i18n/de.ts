@@ -636,6 +636,7 @@ export const de: Record<Key, string> & Record<string, string> = {
   'progress.background': 'Hintergrund',
   'progress.toQueue': 'Zur Warteschlange',
   'progress.total': 'Gesamt',
+  'progress.parallel': '{n} Dateien gleichzeitig',
   'progress.close': 'Schließen',
   'jobs.st.queued': 'Wartet in der Warteschlange',
   'jobs.st.scanning': 'Wird vorbereitet…',
