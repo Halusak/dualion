@@ -20,7 +20,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::remote::Registry as RemoteRegistry;
 use crate::location::Location;
 use crate::util::now_ms;
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -229,6 +229,9 @@ struct Active {
 
 struct Progress {
     status: JobStatus,
+    /// What to go back to after a pause. Shared, because several transfer
+    /// workers stop at the same pause.
+    paused_from: JobStatus,
     total_bytes: u64,
     done_bytes: u64,
     total_files: u64,
@@ -435,19 +438,25 @@ impl<'a> JobCtx<'a> {
             return Err(AppError::cancelled());
         }
         if self.job.paused_flag.load(Ordering::Relaxed) {
-            let prev = {
+            {
                 let mut p = self.job.progress.lock();
-                let prev = p.status;
-                p.status = JobStatus::Paused;
-                prev
-            };
+                if p.status != JobStatus::Paused {
+                    p.paused_from = p.status;
+                    p.status = JobStatus::Paused;
+                }
+            }
             self.touch();
             let mut ctl = self.job.ctl.lock();
             while ctl.paused && !self.job.cancel.load(Ordering::Relaxed) {
                 self.job.cv.wait(&mut ctl);
             }
             drop(ctl);
-            self.job.progress.lock().status = prev;
+            {
+                let mut p = self.job.progress.lock();
+                if p.status == JobStatus::Paused {
+                    p.status = p.paused_from;
+                }
+            }
             self.touch();
             if self.job.cancel.load(Ordering::Relaxed) {
                 return Err(AppError::cancelled());
@@ -562,8 +571,9 @@ impl<'a> JobCtx<'a> {
     }
 
     /// Blocks the worker until the user answers the prompt (or cancels the job).
-    pub fn ask(&self, prompt: Prompt) -> AppResult<Answer> {
-        let _turn = self.asking.lock();
+    /// The caller holds `asking` until it has stored an "apply to all" answer,
+    /// so that workers waiting for their turn see it instead of asking again.
+    fn ask(&self, _turn: &MutexGuard<()>, prompt: Prompt) -> AppResult<Answer> {
         if self.job.cancel.load(Ordering::Relaxed) {
             return Err(AppError::cancelled());
         }
@@ -610,7 +620,12 @@ impl<'a> JobCtx<'a> {
             return Ok(ErrorChoice::Skip);
         }
         let can_retry = err.code != ErrorCode::IntoItself;
-        match self.ask(Prompt::Error { error: err, can_retry })? {
+        let turn = self.asking.lock();
+        // "Skip all" may have been the answer while this worker waited.
+        if self.skip_all_errors.load(Ordering::Relaxed) {
+            return Ok(ErrorChoice::Skip);
+        }
+        match self.ask(&turn, Prompt::Error { error: err, can_retry })? {
             Answer::Retry => {
                 self.job.progress.lock().errors -= 1;
                 Ok(ErrorChoice::Retry)
@@ -632,7 +647,13 @@ impl<'a> JobCtx<'a> {
         target: FileBrief,
         suggested: impl FnOnce() -> String,
     ) -> AppResult<ConflictChoice> {
-        let policy = *self.conflict.lock();
+        let mut policy = *self.conflict.lock();
+        // Read again once it is our turn: "apply to all" may have been the
+        // answer to the question before.
+        let turn = (policy == ConflictPolicy::Ask).then(|| self.asking.lock());
+        if turn.is_some() {
+            policy = *self.conflict.lock();
+        }
         let older = |s: &FileBrief, t: &FileBrief| s.mtime > t.mtime;
         match policy {
             ConflictPolicy::Overwrite => return Ok(ConflictChoice::Overwrite),
@@ -643,9 +664,10 @@ impl<'a> JobCtx<'a> {
             ConflictPolicy::Rename => return Ok(ConflictChoice::RenameTo(suggested())),
             ConflictPolicy::Ask => {}
         }
+        let turn = turn.unwrap_or_else(|| self.asking.lock());
         let suggested = suggested();
         let src_newer = older(&source, &target);
-        let answer = self.ask(Prompt::Conflict { source, target, suggested: suggested.clone() })?;
+        let answer = self.ask(&turn, Prompt::Conflict { source, target, suggested: suggested.clone() })?;
         Ok(match answer {
             Answer::Overwrite { all } => {
                 if all {
@@ -741,6 +763,7 @@ impl JobManager {
             cv: Condvar::new(),
             progress: Mutex::new(Progress {
                 status: JobStatus::Queued,
+                paused_from: JobStatus::Running,
                 total_bytes: 0,
                 done_bytes: 0,
                 total_files: 0,

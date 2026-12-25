@@ -9,12 +9,13 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::filter::NameFilter;
 use crate::location::Location;
 use crate::util;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 struct Item {
     src: String,
@@ -65,6 +66,8 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
     let mut pending = Vec::new();
     // Set once a rename reports another volume: from then on items are copied and deleted.
     let mut cross_device = false;
+    // Two sources may have the same name (branch view, search results).
+    let claims = Claims::default();
     if is_move && same_fs && filter.is_none() {
         ctx.set_status(JobStatus::Running);
         ctx.set_totals(0, work.len() as u64);
@@ -77,12 +80,19 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
                 continue;
             }
             let case_rename = dst_fs.is_local() && src.to_lowercase() == target.to_lowercase();
-            if !case_rename && dst_fs.stat(&target, false)?.is_some() {
+            let moved_there = claims.is_written(&target);
+            if moved_there {
+                dst_fs.invalidate(&target);
+            }
+            if moved_there || (!case_rename && dst_fs.stat(&target, false)?.is_some()) {
                 pending.push((src, name));
                 continue;
             }
             match src_fs.rename(&src, &target) {
-                Ok(()) => ctx.file_done(),
+                Ok(()) => {
+                    claims.set_written(&target);
+                    ctx.file_done();
+                }
                 Err(e) if e.code == ErrorCode::CrossesDevices => {
                     cross_device = true;
                     pending.push((src, name));
@@ -178,6 +188,7 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
         same_fs,
         cross_device: AtomicBool::new(cross_device),
         failure: Mutex::new(None),
+        claims,
     };
     let next = AtomicUsize::new(0);
     let workers = parallel_count(&*src_fs, &*dst_fs, same_fs, files.len());
@@ -238,6 +249,76 @@ struct Exec<'a> {
     /// First error that stops the whole job (anything the user was not asked
     /// about); the other workers then run out of work.
     failure: Mutex<Option<AppError>>,
+    claims: Claims,
+}
+
+/// Target paths taken by the transfer workers. Checking that a target is free
+/// and writing it must not overlap with another worker doing the same, or two
+/// sources of the same name silently overwrite each other. Names are compared
+/// without case, as on Windows and macOS; elsewhere that only costs a wait.
+#[derive(Default)]
+struct Claims {
+    /// Being checked or written right now.
+    busy: Mutex<HashSet<String>>,
+    freed: Condvar,
+    /// Written by this job: cached listings do not know their size and time.
+    written: Mutex<HashSet<String>>,
+}
+
+/// Holds one target; a worker never holds two (they could wait for each other).
+struct Claim<'a> {
+    claims: &'a Claims,
+    key: String,
+}
+
+impl Claims {
+    /// Waits until no other worker holds `target`, then takes it.
+    fn take(&self, ctx: &JobCtx, target: &str) -> AppResult<Claim<'_>> {
+        let key = target.to_lowercase();
+        loop {
+            ctx.checkpoint()?;
+            let mut busy = self.busy.lock();
+            if busy.insert(key.clone()) {
+                return Ok(Claim { claims: self, key });
+            }
+            // Wakes up now and then to notice a cancel.
+            self.freed.wait_for(&mut busy, Duration::from_millis(100));
+        }
+    }
+    fn is_written(&self, target: &str) -> bool {
+        self.written.lock().contains(&target.to_lowercase())
+    }
+    fn set_written(&self, target: &str) {
+        self.written.lock().insert(target.to_lowercase());
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.claims.busy.lock().remove(&self.key);
+        self.claims.freed.notify_all();
+    }
+}
+
+/// What is at `target` (claimed by the caller). Asks the server again for
+/// files this job wrote itself.
+fn stat_target(e: &Exec, fs: &dyn Vfs, target: &str) -> AppResult<Option<Meta>> {
+    if e.claims.is_written(target) {
+        fs.invalidate(target);
+    }
+    fs.stat(target, false)
+}
+
+/// Claims `target`, or the next free name when it is taken.
+fn claim_free<'a>(e: &'a Exec, fs: &dyn Vfs, target: &mut String) -> AppResult<Claim<'a>> {
+    loop {
+        let claim = e.claims.take(e.ctx, target)?;
+        if stat_target(e, fs, target)?.is_none() {
+            return Ok(claim);
+        }
+        drop(claim);
+        *target = unique_target(fs, target);
+    }
 }
 
 /// How many files to transfer at once. Only worth it when a remote is
@@ -281,11 +362,12 @@ fn one_file(e: &Exec, src_fs: &dyn Vfs, dst_fs: &dyn Vfs, item: &Item, buf: &mut
     let mut target = item.rel.iter().fold(e.dest_dir.to_string(), |acc, part| dst_fs.join(&acc, part));
     ctx.begin_file(&item.src, item.meta.size);
 
-    // Conflict handling
-    let existing = match dst_fs.stat(&target, false) {
+    // Conflict handling. The claim is held until the file is written.
+    let mut claim = e.claims.take(ctx, &target)?;
+    let existing = match stat_target(e, dst_fs, &target) {
         Ok(m) => m,
         Err(err) => match ctx.handle_error(err)? {
-            ErrorChoice::Retry => dst_fs.stat(&target, false).ok().flatten(),
+            ErrorChoice::Retry => stat_target(e, dst_fs, &target).ok().flatten(),
             ErrorChoice::Skip => {
                 ctx.skip(item.meta.size);
                 return Ok(());
@@ -302,7 +384,9 @@ fn one_file(e: &Exec, src_fs: &dyn Vfs, dst_fs: &dyn Vfs, item: &Item, buf: &mut
                 ctx.skip(item.meta.size);
                 return Ok(());
             }
+            drop(claim);
             target = unique_target(dst_fs, &target);
+            claim = claim_free(e, dst_fs, &mut target)?;
         } else {
             let source = FileBrief { path: item.src.clone(), size: item.meta.size, mtime: item.meta.mtime, is_dir: false };
             let tb = FileBrief { path: target.clone(), size: t.size, mtime: t.mtime, is_dir: t.is_dir };
@@ -314,10 +398,9 @@ fn one_file(e: &Exec, src_fs: &dyn Vfs, dst_fs: &dyn Vfs, item: &Item, buf: &mut
                 }
                 ConflictChoice::RenameTo(name) => {
                     let parent = dst_fs.parent(&target).unwrap_or_else(|| e.dest_dir.to_string());
+                    drop(claim);
                     target = dst_fs.join(&parent, &name);
-                    if dst_fs.stat(&target, false)?.is_some() {
-                        target = unique_target(dst_fs, &target);
-                    }
+                    claim = claim_free(e, dst_fs, &mut target)?;
                 }
                 ConflictChoice::Overwrite => {
                     if t.is_dir && !t.is_link {
@@ -376,6 +459,8 @@ fn one_file(e: &Exec, src_fs: &dyn Vfs, dst_fs: &dyn Vfs, item: &Item, buf: &mut
             }
         }
     }
+    e.claims.set_written(&target);
+    drop(claim);
     if done {
         ctx.file_done();
     } else {
@@ -577,7 +662,9 @@ fn pump<R: Read + Send>(ctx: &JobCtx, mut r: R, w: &mut dyn Write, buf: &mut [u8
     for _ in 0..PIPELINE_BUFS {
         let _ = free_tx.send(vec![0u8; PIPELINE_CHUNK]);
     }
-    std::thread::scope(|scope| {
+    // `move`: the channel ends must be dropped when the loop below stops early
+    // (cancel, write error), or the reading thread would wait for them forever.
+    std::thread::scope(move |scope| {
         scope.spawn(move || {
             // Ends when the writer drops its end (error, cancel) or at EOF.
             while let Ok(mut b) = free_rx.recv() {

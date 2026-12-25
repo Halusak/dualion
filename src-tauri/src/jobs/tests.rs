@@ -442,7 +442,10 @@ struct FakeWriter {
 
 impl std::io::Write for FakeWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        lag(2);
+        lag(if self.path.contains("slow") { 20 } else { 2 });
+        if self.path.contains("broken") && self.data.len() >= 512 * 1024 {
+            return Err(std::io::Error::other("server gone"));
+        }
         self.data.extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -592,4 +595,169 @@ fn cancels_a_parallel_transfer() {
     };
     assert_eq!(snap.status, JobStatus::Cancelled);
     assert!(store.files.lock().len() < 40, "everything was copied anyway");
+}
+
+/// Fake server with an empty "/up", a manager and a local folder for sources.
+fn fake_remote() -> (Arc<Store>, Arc<JobManager>, Location, PathBuf) {
+    let store = Arc::new(Store::default());
+    store.dirs.lock().insert("/up".into());
+    let reg = Arc::new(RemoteRegistry::default());
+    let session = reg.insert(Arc::new(FakeFs(store.clone())));
+    (store, JobManager::new(Arc::new(|_, _| {}), reg), Location::Remote { session, path: "/up".into() }, tmp())
+}
+
+/// Polls the job until `ready`; fails when it hangs.
+fn wait_until(mgr: &Arc<JobManager>, id: u64, mut ready: impl FnMut(&JobSnapshot) -> bool) -> JobSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let snap = mgr.snapshot().into_iter().find(|j| j.id == id).unwrap();
+        if ready(&snap) {
+            return snap;
+        }
+        assert!(Instant::now() < deadline, "job is stuck: {snap:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Gives the same answer to every question; returns the final state and the questions.
+fn answer_all(mgr: &Arc<JobManager>, id: u64, answer: Answer) -> (JobSnapshot, Vec<Prompt>) {
+    let mut asked = Vec::new();
+    let snap = wait_until(mgr, id, |s| {
+        if let Some(p) = s.prompt.as_ref().filter(|_| s.prompt_seq > asked.len() as u64) {
+            asked.push(p.clone());
+            mgr.answer(id, answer.clone()).unwrap();
+        }
+        s.status.is_finished()
+    });
+    (snap, asked)
+}
+
+/// `n` files called "same.txt" in different folders, each with other content.
+fn same_named(root: &Path, n: usize) -> Vec<Location> {
+    let make = |i: usize| {
+        let dir = root.join(format!("d{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("same.txt");
+        fs::write(&p, format!("content {i}")).unwrap();
+        loc(&p)
+    };
+    (0..n).map(make).collect()
+}
+
+/// Files over 1 MiB are read in a second thread, which must end as well.
+#[test]
+fn cancels_inside_a_big_file() {
+    let (_store, mgr, dest, root) = fake_remote();
+    let big = root.join("slow.bin");
+    fs::write(&big, vec![1u8; 8 << 20]).unwrap();
+    let id = mgr.enqueue(req(JobOp::Copy, vec![loc(&big)], Some(dest), ConflictPolicy::Ask)).unwrap();
+    wait_until(&mgr, id, |s| s.done_bytes > 0);
+    mgr.cancel(id).unwrap();
+    let snap = wait_until(&mgr, id, |s| s.status.is_finished());
+    assert_eq!(snap.status, JobStatus::Cancelled);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn reports_a_write_error_inside_a_big_file() {
+    let (_store, mgr, dest, root) = fake_remote();
+    let big = root.join("broken.bin");
+    fs::write(&big, vec![1u8; 4 << 20]).unwrap();
+    let id = mgr.enqueue(req(JobOp::Copy, vec![loc(&big)], Some(dest), ConflictPolicy::Ask)).unwrap();
+    let (snap, asked) = answer_all(&mgr, id, Answer::Skip { all: false });
+    assert!(matches!(asked[..], [Prompt::Error { .. }]), "{asked:?}");
+    assert_eq!(snap.skipped, 1);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// All workers stop at the pause; the job must not stay "paused" afterwards.
+#[test]
+fn resumes_a_parallel_transfer() {
+    let (_store, mgr, dest, root) = fake_remote();
+    let mut sources = Vec::new();
+    for i in 0..150 {
+        let p = root.join(format!("f{i}.txt"));
+        fs::write(&p, "x").unwrap();
+        sources.push(loc(&p));
+    }
+    let id = mgr.enqueue(req(JobOp::Copy, sources, Some(dest), ConflictPolicy::Ask)).unwrap();
+    wait_until(&mgr, id, |s| s.done_files > 4);
+    mgr.set_paused(id, true).unwrap();
+    wait_until(&mgr, id, |s| s.status == JobStatus::Paused);
+    std::thread::sleep(Duration::from_millis(200));
+    let paused = wait_until(&mgr, id, |_| true);
+    mgr.set_paused(id, false).unwrap();
+    let snap = wait_until(&mgr, id, |s| s.done_files > paused.done_files + 12);
+    assert_eq!(snap.status, JobStatus::Running);
+    let snap = wait_until(&mgr, id, |s| s.status.is_finished());
+    assert_eq!((snap.status, snap.done_files), (JobStatus::Done, 150));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Workers already waiting with their own question must see the answer.
+#[test]
+fn apply_to_all_asks_once_in_parallel() {
+    let (store, mgr, dest, root) = fake_remote();
+    let mut sources = Vec::new();
+    for i in 0..12 {
+        store.files.lock().insert(format!("/up/f{i}.txt"), b"old".to_vec());
+        let p = root.join(format!("f{i}.txt"));
+        fs::write(&p, "new").unwrap();
+        sources.push(loc(&p));
+    }
+    let id = mgr.enqueue(req(JobOp::Copy, sources, Some(dest.clone()), ConflictPolicy::Ask)).unwrap();
+    let (snap, asked) = answer_all(&mgr, id, Answer::Skip { all: true });
+    assert_eq!((asked.len(), snap.skipped), (1, 12));
+
+    // The same for errors.
+    let mut sources = Vec::new();
+    for i in 0..6 {
+        let p = root.join(format!("broken{i}.bin"));
+        fs::write(&p, vec![1u8; 1 << 20]).unwrap();
+        sources.push(loc(&p));
+    }
+    let id = mgr.enqueue(req(JobOp::Copy, sources, Some(dest), ConflictPolicy::Ask)).unwrap();
+    let (snap, asked) = answer_all(&mgr, id, Answer::Skip { all: true });
+    assert_eq!((asked.len(), snap.skipped), (1, 6));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Sources of the same name (branch view) must not overwrite each other.
+#[test]
+fn same_names_conflict_in_parallel() {
+    let (store, mgr, dest, root) = fake_remote();
+    let id = mgr.enqueue(req(JobOp::Copy, same_named(&root, 4), Some(dest.clone()), ConflictPolicy::Ask)).unwrap();
+    let (snap, asked) = answer_all(&mgr, id, Answer::Skip { all: false });
+    assert_eq!((asked.len(), snap.skipped), (3, 3));
+    // The question shows the real size of the file just uploaded.
+    assert!(asked.iter().all(|p| matches!(p, Prompt::Conflict { target, .. } if target.size == 9)), "{asked:?}");
+
+    // Renaming finds a free name for each of them.
+    store.files.lock().clear();
+    let snap = run(&mgr, req(JobOp::Move, same_named(&root, 4), Some(dest), ConflictPolicy::Rename));
+    assert_eq!(snap.status, JobStatus::Done, "{:?}", snap.error);
+    let mut contents: Vec<_> = store.files.lock().values().map(|d| String::from_utf8(d.clone()).unwrap()).collect();
+    contents.sort();
+    assert_eq!(contents, ["content 0", "content 1", "content 2", "content 3"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The same when the server only renames the files.
+#[test]
+fn same_names_conflict_when_moving_on_a_server() {
+    let (store, mgr, dest, root) = fake_remote();
+    let Location::Remote { session, .. } = &dest else { unreachable!() };
+    let mut sources = Vec::new();
+    for i in 0..3 {
+        store.dirs.lock().insert(format!("/d{i}"));
+        store.files.lock().insert(format!("/d{i}/same.txt"), vec![i as u8; 9]);
+        sources.push(Location::Remote { session: session.clone(), path: format!("/d{i}/same.txt") });
+    }
+    let snap = run(&mgr, req(JobOp::Move, sources, Some(dest.clone()), ConflictPolicy::Rename));
+    assert_eq!(snap.status, JobStatus::Done, "{:?}", snap.error);
+    let files = store.files.lock();
+    assert_eq!(files.len(), 3, "a file was overwritten: {:?}", files.keys());
+    assert!(files.keys().all(|k| k.starts_with("/up/")));
+    drop(files);
+    fs::remove_dir_all(&root).unwrap();
 }
