@@ -52,6 +52,7 @@ export function useAppearance() {
   $effect(() => {
     root.dataset.density = settings.density;
     root.style.setProperty('--fs', settings.fontSize > 0 ? `${settings.fontSize}px` : '');
+    root.style.setProperty('--fw', String(settings.fontWeight || 400));
   });
   $effect(() => {
     i18n.lang = settings.lang === 'auto' ? langFromLocale(app.info.locale) : settings.lang;

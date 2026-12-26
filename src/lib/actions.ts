@@ -23,7 +23,18 @@ import DuplicatesDialog from '../components/dialogs/DuplicatesDialog.svelte';
 import { ensureArchiveAccess, mount } from './archives';
 import { renameGroup } from './groups';
 import { pushHistory } from './state/history.svelte';
-import { F, type AppError, type Entry, type RemoteSource, type JobRequest, type Location, type SearchHit, type SearchParams, type SortKey, type ViewMode } from './types';
+import {
+  F,
+  type AppError,
+  type Entry,
+  type RemoteSource,
+  type JobRequest,
+  type Location,
+  type SearchHit,
+  type SearchParams,
+  type SortKey,
+  type ViewMode,
+} from './types';
 
 import AboutDialog from '../components/dialogs/AboutDialog.svelte';
 import AttrsDialog, { type AttrTarget } from '../components/dialogs/AttrsDialog.svelte';
@@ -403,12 +414,24 @@ export function startRename() {
   tab.renaming = e.key;
 }
 
-export async function commitRename(tab: Tab, e: Entry, newName: string) {
+/** Inline rename ↑ / ↓: commits the current name and continues with the previous / next item. */
+export async function renameStep(tab: Tab, e: Entry, newName: string, delta: number) {
+  const v = tab.visible;
+  const i = v.findIndex((x) => x.key === e.key) + delta;
+  const next = v[i];
+  if (!next || next.flags & F.UP) return;
+  if (!(await commitRename(tab, e, newName))) return;
+  if (!tab.visible.some((x) => x.key === next.key)) return;
+  tab.setCursorKey(next.key);
+  tab.renaming = next.key;
+}
+
+export async function commitRename(tab: Tab, e: Entry, newName: string): Promise<boolean> {
   tab.renaming = null;
   const name = newName.trim();
-  if (!name || name === e.name) return;
+  if (!name || name === e.name) return true;
   const b = backend(tab.location);
-  if (!b) return;
+  if (!b) return false;
   // A collapsed group is renamed as a whole: every file keeps its own suffix.
   const members = tab.groupMembers(e.key);
   if (members && !tab.expandedGroups.has(e.key) && b.kind === 'local') {
@@ -423,16 +446,19 @@ export async function commitRename(tab: Tab, e: Entry, newName: string) {
       if (lead) tab.setCursorKey(lead.to);
     } catch (err) {
       showError(err);
+      return false;
     }
-    return;
+    return true;
   }
   try {
     await api.renameItem(b, e.name, name);
     if (b.kind === 'local') pushHistory({ label: `${t('history.rename')}: ${e.name} → ${name}`, rename: { dir: b.path, pairs: [{ from: name, to: e.name }] } });
     await tab.reload();
     tab.setCursorKey(name);
+    return true;
   } catch (err) {
     showError(err);
+    return false;
   }
 }
 
@@ -701,13 +727,23 @@ export function rescanIndex() {
   toast(t('find.rescanning'));
 }
 
+/** Stop function of the branch view scan running in a tab. */
+const branchScans = new WeakMap<Tab, () => void>();
+
+/** Whether a branch view scan is running in `tab`. */
+export const branchScanning = (tab: Tab) => branchScans.has(tab);
+
 /**
  * Branch view (Ctrl+B, like Total Commander): all files of the folder and its
  * subfolders in one list, with the folder of each in the Folder column.
- * `selectedOnly`: only the marked folders (Ctrl+Shift+B). Again returns to the folder.
+ * `selectedOnly`: only the marked folders (Ctrl+Shift+B). Again returns to the folder,
+ * or stops the scan while it is still running.
  */
 export async function branchView(selectedOnly = false) {
   const tab = app.panel;
+  // Ctrl+B while the scan is still running stops it.
+  const running = branchScans.get(tab);
+  if (running) return running();
   if (tab.location.kind === 'search' && tab.location.id.startsWith('branch:')) return void tab.back();
   if (tab.location.kind !== 'local') return toast(t('misc.notLocal'));
   const base = tab.location.path;
@@ -744,6 +780,8 @@ export async function branchView(selectedOnly = false) {
   tab.loading = true;
   // Navigating elsewhere meanwhile cancels it.
   const token = tab.location;
+  let stopped = false;
+  let stop: (() => void) | null = null;
   try {
     const done = await new Promise<{ truncated: boolean }>((resolve, reject) => {
       let op: number | null = null;
@@ -751,8 +789,16 @@ export async function branchView(selectedOnly = false) {
         if (tab.location !== token && op !== null) {
           void api.cancelOp(op);
           clearInterval(watch);
+          if (branchScans.get(tab) === stop) branchScans.delete(tab);
         }
       }, 200);
+      stop = () => {
+        stopped = true;
+        branchScans.delete(tab);
+        tab.loading = false;
+        if (op !== null) void api.cancelOp(op);
+      };
+      branchScans.set(tab, stop);
       api
         .searchStart(params, (ev) => {
           if (ev.type === 'hits') hits.push(...ev.items);
@@ -761,20 +807,26 @@ export async function branchView(selectedOnly = false) {
             resolve({ truncated: ev.truncated || (ev.cancelled && tab.location === token) });
           }
         })
-        .then((id) => (op = id))
+        .then((id) => {
+          op = id;
+          // Stopped before the backend handed out the op id.
+          if (stopped) void api.cancelOp(id);
+        })
         .catch((e) => {
           clearInterval(watch);
           reject(e);
         });
     });
-    if (tab.location !== token) return;
+    if (stopped || tab.location !== token) return;
     const label = t('branch.label', { name: baseName(base) || base });
     tab.showSearch(`branch:${base}:${Date.now()}`, label, hits, true, [base]);
     if (done.truncated) toast(t('branch.truncated', { n: limit.toLocaleString(localeTag()) }), 'info', 6000);
   } catch (e) {
     showError(e);
   } finally {
-    tab.loading = false;
+    if (branchScans.get(tab) === stop) branchScans.delete(tab);
+    // A new scan may already run after this one was stopped: leave it alone.
+    if (!branchScans.has(tab)) tab.loading = false;
   }
 }
 
@@ -993,9 +1045,30 @@ export async function renameTab(side: Side = app.activeSideObj, index = side.act
 export async function duplicateTab(side: Side = app.activeSideObj, index = side.active) {
   const cur = side.tabs[index];
   if (!cur) return;
-  const tab = new Tab({ location: cur.location, view: cur.view, sortKey: cur.sortKey, sortDesc: cur.sortDesc });
+  const tab = duplicateTabState(cur);
   side.addTab(tab);
   await tab.navigate(cur.location.kind === 'search' ? { kind: 'local', path: app.info.home } : cur.location, { focus: cur.current?.key });
+}
+
+function duplicateTabState(cur: Tab): Tab {
+  return new Tab({ location: cur.location, view: cur.view, sortKey: cur.sortKey, sortDesc: cur.sortDesc });
+}
+
+/** Sends the selected tab to the other panel. A panel's only tab is copied. */
+export async function moveTabToOtherSide(side: Side = app.activeSideObj, index = side.active) {
+  const cur = side.tabs[index];
+  if (!cur) return;
+  const other = side === app.left ? app.right : app.left;
+  let moved: Tab;
+  if (side.tabs.length === 1) {
+    moved = duplicateTabState(cur);
+    other.addTab(moved);
+    await moved.navigate(cur.location.kind === 'search' ? { kind: 'local', path: app.info.home } : cur.location, { focus: cur.current?.key });
+  } else {
+    moved = side.takeTab(index)!;
+    other.addTab(moved);
+  }
+  app.activeSide = other === app.left ? 'left' : 'right';
 }
 
 export function cycleTab(delta: number) {

@@ -85,7 +85,7 @@ export const commands: Command[] = [
 
   // Tools
   { id: 'search', label: 'cmd.search', run: A.search, keys: ['Alt+F7', 'Mod+F'], global: true },
-  { id: 'branchView', label: 'cmd.branchView', run: () => A.branchView(false), keys: mac(['Ctrl+B', 'Mod+B'], ['Ctrl+B']), checked: () => app.panel.location.kind === 'search' && app.panel.location.id.startsWith('branch:') },
+  { id: 'branchView', label: 'cmd.branchView', run: () => A.branchView(false), keys: mac(['Ctrl+B', 'Mod+B'], ['Ctrl+B']), checked: () => A.branchScanning(app.panel) || (app.panel.location.kind === 'search' && app.panel.location.id.startsWith('branch:')) },
   { id: 'branchViewSelected', label: 'cmd.branchViewSelected', run: () => A.branchView(true), keys: mac(['Ctrl+Shift+B', 'Mod+Shift+B'], ['Ctrl+Shift+B']) },
   { id: 'quickFind', label: 'cmd.quickFind', run: () => A.quickFind(), keys: ['Mod+P'], global: true },
   { id: 'palette', label: 'cmd.palette', run: () => A.quickFind('>'), keys: ['Mod+Shift+P'], global: true },
@@ -114,6 +114,7 @@ export const commands: Command[] = [
   { id: 'viewList', label: 'cmd.viewList', run: () => A.setView('list'), keys: ['Mod+2', ...(isWindows ? ['Ctrl+F1'] : [])], checked: () => app.panel.view === 'list' },
   { id: 'viewIcons', label: 'cmd.viewIcons', run: () => A.setView('icons'), keys: ['Mod+3'], checked: () => app.panel.view === 'icons' },
   { id: 'viewThumbs', label: 'cmd.viewThumbs', run: () => A.setView('thumbs'), keys: ['Mod+4'], checked: () => app.panel.view === 'thumbs' },
+  { id: 'viewColumns', label: 'cmd.viewColumns', run: () => A.setView('columns'), keys: ['Mod+5'], checked: () => app.panel.view === 'columns' },
   { id: 'sortName', label: 'cmd.sortName', run: () => A.setSort('name'), keys: mac(['Mod+Alt+1'], ['Ctrl+F3']), checked: () => app.panel.sortKey === 'name' },
   { id: 'sortExt', label: 'cmd.sortExt', run: () => A.setSort('ext'), keys: mac(['Mod+Alt+2'], ['Ctrl+F4']), checked: () => app.panel.sortKey === 'ext' },
   { id: 'sortDate', label: 'cmd.sortDate', run: () => A.setSort('mtime'), keys: mac(['Mod+Alt+3'], ['Ctrl+F5']), checked: () => app.panel.sortKey === 'mtime' },
@@ -125,6 +126,7 @@ export const commands: Command[] = [
   { id: 'toggleGroups', label: 'cmd.toggleGroups', run: () => (settings.groupFiles = !settings.groupFiles), keys: ['Mod+Alt+G'], checked: () => settings.groupFiles },
   { id: 'toggleDriveBar', label: 'cmd.toggleDriveBar', run: () => (settings.driveBar = !settings.driveBar), checked: () => settings.driveBar },
   { id: 'toggleFunctionBar', label: 'cmd.toggleFunctionBar', run: () => (settings.functionBar = !settings.functionBar), checked: () => settings.functionBar },
+  { id: 'toggleRightClickSelect', label: 'cmd.toggleRightClickSelect', run: () => (settings.rightClickSelect = !settings.rightClickSelect), checked: () => settings.rightClickSelect },
   { id: 'refresh', label: 'cmd.refresh', run: () => app.panel.reload(), keys: ['Mod+R'] },
   { id: 'filter', label: 'cmd.filter', run: () => (app.panel.filterOpen = true), keys: ['Mod+S'] },
 
@@ -146,6 +148,7 @@ export const commands: Command[] = [
   { id: 'lockTab', label: 'cmd.lockTab', run: () => A.toggleLockTab(), keys: ['Mod+Shift+L'], checked: () => app.panel.locked },
   { id: 'lockTabFolder', label: 'tabs.lockFolder', run: () => A.toggleLockTabFolder(), checked: () => !!app.panel.home },
   { id: 'duplicateTab', label: 'cmd.duplicateTab', run: () => A.duplicateTab() },
+  { id: 'moveTabToOtherSide', label: 'cmd.moveTabToOtherSide', run: () => A.moveTabToOtherSide() },
   { id: 'closeOtherTabs', label: 'cmd.closeOtherTabs', run: () => app.activeSideObj.closeOthers() },
   { id: 'nextTab', label: 'cmd.nextTab', run: () => A.cycleTab(1), keys: isMac ? ['Ctrl+Tab', 'Mod+Shift+]'] : ['Ctrl+Tab'] },
   { id: 'prevTab', label: 'cmd.prevTab', run: () => A.cycleTab(-1), keys: isMac ? ['Ctrl+Shift+Tab', 'Mod+Shift+['] : ['Ctrl+Shift+Tab'] },
@@ -164,7 +167,7 @@ export function keysOf(c: Command | undefined): string[] {
 /** Label with context for lists outside menus ("Sort By: Name"). */
 export function fullLabel(c: Command): string {
   if (c.id.startsWith('sort') && c.id !== 'sortReverse') return `${t('menu.sort')}: ${t(c.label)}`;
-  if (['viewDetails', 'viewList', 'viewIcons', 'viewThumbs'].includes(c.id)) return `${t('menu.view')}: ${t(c.label)}`;
+  if (['viewDetails', 'viewList', 'viewIcons', 'viewThumbs', 'viewColumns'].includes(c.id)) return `${t('menu.view')}: ${t(c.label)}`;
   return t(c.label);
 }
 
@@ -428,6 +431,7 @@ export function buildMenu(): MenuNode[] {
       item('viewList'),
       item('viewIcons'),
       item('viewThumbs'),
+      item('viewColumns'),
       sep,
       { type: 'submenu', label: t('menu.sort'), items: [item('sortName'), item('sortExt'), item('sortDate'), item('sortSize'), sep, item('sortReverse')] },
       sep,
@@ -469,6 +473,7 @@ export function buildMenu(): MenuNode[] {
       sep,
       item('newTab'),
       item('duplicateTab'),
+      item('moveTabToOtherSide'),
       item('lockTab'),
       item('lockTabFolder'),
       item('closeTab'),

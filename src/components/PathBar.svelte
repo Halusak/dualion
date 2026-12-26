@@ -9,7 +9,7 @@
   import Archive from '@lucide/svelte/icons/archive';
   import Search from '@lucide/svelte/icons/search';
   import { tick } from 'svelte';
-  import { goTo } from '../lib/actions';
+  import { goRoot, goTo } from '../lib/actions';
   import { api } from '../lib/api';
   import { t } from '../lib/i18n/index.svelte';
   import { locPath } from '../lib/paths';
@@ -154,6 +154,16 @@
     void t.navigate(c.location);
   }
 
+  function navRoot() {
+    app.activeSide = side;
+    void goRoot(tab);
+  }
+
+  function navUp() {
+    app.activeSide = side;
+    void tab.up();
+  }
+
   function chevron(e: MouseEvent, c: Crumb) {
     e.stopPropagation();
     app.activeSide = side;
@@ -246,6 +256,9 @@
       <button class="rest" tabindex="-1" title={t('panel.editPath')} onclick={startEdit} aria-label={t('panel.editPath')}></button>
     </nav>
   {/if}
+
+  <button class="nav-btn" tabindex="-1" title={t('cmd.root')} aria-label={t('cmd.root')} onclick={navRoot}>{isWindows ? '\\' : '/'}</button>
+  <button class="nav-btn" tabindex="-1" title={t('cmd.parent')} aria-label={t('cmd.parent')} onclick={navUp}>..</button>
 </div>
 
 <style>
@@ -272,6 +285,22 @@
     color: var(--text-2);
   }
   .places:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .nav-btn {
+    min-width: 22px;
+    height: 22px;
+    flex: none;
+    padding: 0 5px;
+    border: none;
+    border-radius: var(--r-s);
+    background: transparent;
+    color: var(--text-2);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .nav-btn:hover {
     background: var(--bg-hover);
     color: var(--text);
   }

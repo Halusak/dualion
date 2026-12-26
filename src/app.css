@@ -35,6 +35,11 @@
   --text: rgba(0, 0, 0, 0.86);
   --text-2: rgba(0, 0, 0, 0.52);
   --text-3: rgba(0, 0, 0, 0.3);
+  /* Text of the file list rows (names / other columns). */
+  --text-list: var(--text);
+  --text-list-2: var(--text-2);
+  /* Marked rows of the file list: coloured text, no background (as in Unreal Commander). */
+  --list-mark-fg: var(--mark-fg);
   --danger: #d70015;
   --ok: #248a3d;
   --warn: #b25000;
@@ -92,9 +97,10 @@
 
 /* ---------------------------------------------------------------- Windows 11 */
 :root[data-platform='windows'] {
-  --font-ui: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  /* Segoe UI at 10 pt, like Unreal Commander. */
+  --font-ui: 'Segoe UI', 'Segoe UI Variable Text', system-ui, sans-serif;
   --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, monospace;
-  --fs: 12px;
+  --fs: 10pt;
   --fs-small: 11px;
   --fs-dialog: 14px;
   --row-h: 24px;
@@ -104,7 +110,7 @@
   --bg-window: #f3f3f3;
   --bg-chrome: #f3f3f3;
   --bg-panel: #ffffff;
-  --bg-row-alt: #ffffff;
+  --bg-row-alt: #f6f6f6;
   --bg-header: #ffffff;
   --bg-elevated: #f9f9f9;
   --bg-input: #ffffff;
@@ -120,6 +126,7 @@
   --cursor-bg-inactive: rgba(0, 0, 0, 0.06);
   --mark-bg: var(--accent-12);
   --mark-fg: var(--accent-text);
+  --list-mark-fg: #007a7a;
   --btn-bg: #fbfbfb;
   --btn-border: rgba(0, 0, 0, 0.07);
   --btn-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.1);
@@ -136,7 +143,7 @@
   --bg-window: #202020;
   --bg-chrome: #202020;
   --bg-panel: #191919;
-  --bg-row-alt: #191919;
+  --bg-row-alt: #202020;
   --bg-header: #191919;
   --bg-elevated: #2b2b2b;
   --bg-input: rgba(255, 255, 255, 0.06);
@@ -147,6 +154,11 @@
   --text: #ffffff;
   --text-2: rgba(255, 255, 255, 0.79);
   --text-3: rgba(255, 255, 255, 0.36);
+  /* Unreal Commander's dark file list: grey text, all columns alike. */
+  --text-list: #c0c0c0;
+  --text-list-2: #c0c0c0;
+  /* Unreal Commander's teal (#408080), lighter to stay readable. */
+  --list-mark-fg: #5fb4b4;
   --cursor-bg: var(--accent-30);
   --cursor-fg: #ffffff;
   --cursor-bg-inactive: rgba(255, 255, 255, 0.08);
@@ -193,6 +205,7 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   font-size: var(--fs);
+  font-weight: var(--fw, 400);
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;

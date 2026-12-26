@@ -21,6 +21,14 @@ export interface Settings {
   toolbarLabels: boolean;
   toolbarColors: boolean;
   toolbarLarge: boolean;
+  /** Weight of the interface font: 400 regular, 350 semilight, 300 light. */
+  fontWeight: number;
+  /** Every other row of the file lists a shade different. */
+  stripedRows: boolean;
+  /** Drive letter before the folder name in tab names (C: Users). */
+  tabDriveLetter: boolean;
+  /** Double-click on a tab closes it (otherwise renames it). */
+  tabDblClickClose: boolean;
   showHidden: boolean;
   showUp: boolean;
   /** Show the tab bar even with a single tab. */
@@ -47,6 +55,8 @@ export interface Settings {
   metaWidths: Record<string, number>;
   functionBar: boolean;
   toolbar: boolean;
+  /** Keep the favorites shortcuts visible in the toolbar. */
+  favoritesBarOpen: boolean;
   restoreSession: boolean;
   confirmDelete: boolean;
   useTrash: boolean;
@@ -76,6 +86,8 @@ export interface Settings {
   unmarkOnTabSwitch: boolean;
   /** Clear marks after dragging the files somewhere. */
   unmarkAfterDrop: boolean;
+  /** Select files with the right mouse button. */
+  rightClickSelect: boolean;
   /** Clear marks after opening several marked files at once. */
   unmarkAfterOpen: boolean;
   showAttrs: boolean;
@@ -100,6 +112,10 @@ export const defaultSettings = (): Settings => ({
   toolbarLabels: false,
   toolbarColors: false,
   toolbarLarge: false,
+  fontWeight: 350,
+  stripedRows: true,
+  tabDriveLetter: true,
+  tabDblClickClose: true,
   showHidden: false,
   showUp: true,
   alwaysShowTabs: true,
@@ -115,6 +131,7 @@ export const defaultSettings = (): Settings => ({
   index: { enabled: true, roots: [], excludes: null, hidden: false, meta: true, skipCloud: false },
   functionBar: true,
   toolbar: true,
+  favoritesBarOpen: false,
   restoreSession: true,
   confirmDelete: true,
   useTrash: true,
@@ -136,6 +153,7 @@ export const defaultSettings = (): Settings => ({
   syncColumns: false,
   unmarkOnTabSwitch: false,
   unmarkAfterDrop: false,
+  rightClickSelect: true,
   unmarkAfterOpen: true,
   showAttrs: false,
   attrsNumeric: false,

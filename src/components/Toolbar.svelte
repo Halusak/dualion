@@ -2,6 +2,7 @@
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Columns3 from '@lucide/svelte/icons/columns-3';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import GitCompare from '@lucide/svelte/icons/git-compare';
@@ -18,6 +19,7 @@
   import Server from '@lucide/svelte/icons/server';
   import Settings from '@lucide/svelte/icons/settings';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
+  import FavoritesBar from './FavoritesBar.svelte';
   import { run, shortcutOf } from '../lib/commands';
   import { t } from '../lib/i18n/index.svelte';
   import { isMac, shortcutLabel } from '../lib/platform';
@@ -40,6 +42,7 @@
     { mode: 'list', cmd: 'viewList', label: 'cmd.viewList', icon: List },
     { mode: 'icons', cmd: 'viewIcons', label: 'cmd.viewIcons', icon: LayoutGrid },
     { mode: 'thumbs', cmd: 'viewThumbs', label: 'cmd.viewThumbs', icon: Image },
+    { mode: 'columns', cmd: 'viewColumns', label: 'cmd.viewColumns', icon: Columns3 },
   ];
 
   type Btn = { cmd: string; label: string; short: string; icon: typeof List; color?: string };
@@ -101,6 +104,8 @@
     <div class="group">
       {#each tools as b (b.cmd)}{@render button(b)}{/each}
     </div>
+    <span class="divider" aria-hidden="true"></span>
+    <FavoritesBar />
   </div>
 
   <div class="trail" data-tauri-drag-region>
@@ -124,6 +129,7 @@
     align-items: center;
     gap: 10px;
     min-width: 0;
+    flex: 1;
   }
   .lead {
     display: none;
@@ -137,23 +143,28 @@
   }
   /* macOS: actions centred in the unified title bar, like Finder/Safari. */
   .toolbar.mac {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    display: flex;
     padding: 2px 10px 0 0;
   }
   .toolbar.mac .lead {
     display: block;
     align-self: stretch;
     min-width: var(--chrome-left);
+    flex: none;
   }
   .toolbar.mac .trail {
-    justify-self: end;
     margin-left: 0;
   }
   .group {
     display: flex;
     align-items: center;
     gap: 2px;
+  }
+  .divider {
+    width: 1px;
+    height: 18px;
+    flex: none;
+    background: var(--border-strong);
   }
   .segmented {
     display: flex;

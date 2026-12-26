@@ -8,6 +8,7 @@
   import { t } from '../lib/i18n/index.svelte';
   import { isWindows } from '../lib/platform';
   import { app, type SideName } from '../lib/state/app.svelte';
+  import { settings } from '../lib/state/settings.svelte';
   import type { Tab } from '../lib/state/tab.svelte';
 
   let { side, active = false }: { side: SideName; active?: boolean } = $props();
@@ -17,7 +18,17 @@
     if (tab.customTitle) return tab.customTitle;
     if (tab.location.kind === 'drives') return t(isWindows ? 'place.drivesWin' : 'place.drivesMac');
     if (tab.location.kind === 'network') return tab.location.host ?? t('drives.network');
-    return tab.title || '…';
+    const title = tab.title || '…';
+    const drive = settings.tabDriveLetter ? driveOf(tab) : '';
+    // The root of a drive is already named after it ("Local Disk (C:)").
+    return drive && !title.toUpperCase().includes(drive) ? `${drive} ${title}` : title;
+  }
+
+  /** "C:" for a folder on a Windows drive, else "". */
+  function driveOf(tab: Tab): string {
+    const loc = tab.location;
+    const path = loc.kind === 'local' ? loc.path : loc.kind === 'archive' ? loc.archive : '';
+    return /^[a-z]:/i.test(path) ? path.slice(0, 2).toUpperCase() : '';
   }
 
   /** Tab being dragged to a new position (pointer based: HTML5 drag & drop is taken by file drops). */
@@ -75,7 +86,7 @@
         : tab.locked
           ? `${label(tab)} – ${t('tabs.locked')}`
           : label(tab)}
-      ondblclick={() => void renameTab(s, i)}
+      ondblclick={() => (settings.tabDblClickClose ? closeTab(s, i) : void renameTab(s, i))}
       oncontextmenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -125,22 +136,24 @@
     border-bottom: 1px solid var(--border);
     overflow: hidden;
   }
+  /* As wide as the name needs, up to a limit. */
   .tab {
-    flex: 0 1 180px;
-    min-width: 54px;
+    flex: 0 1 auto;
+    max-width: 160px;
+    min-width: 40px;
     height: 100%;
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 0 4px 0 10px;
+    gap: 3px;
+    padding: 0 2px 0 8px;
     border-right: 1px solid var(--border);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs);
     position: relative;
   }
   .tab.locked {
-    flex: 0 1 140px;
-    padding-right: 10px;
+    max-width: 130px;
+    padding-right: 8px;
   }
   .tab.last-locked {
     border-right-color: var(--border-strong);
@@ -156,7 +169,6 @@
     background: var(--bg-panel);
     color: var(--text);
     box-shadow: 0 1px 0 var(--bg-panel);
-    font-weight: 600;
     z-index: 1;
   }
   /* Only the active tab of the active panel carries the accent line. */
@@ -180,8 +192,8 @@
     flex: none;
   }
   .close {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
     flex: none;
     border: none;
     border-radius: 4px;

@@ -2,7 +2,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import Cloud from '@lucide/svelte/icons/cloud';
-  import { commitRename } from '../lib/actions';
+  import { commitRename, renameStep } from '../lib/actions';
   import { isResults } from '../lib/paths';
   import { columnById, type MetaColumn } from '../lib/columns';
   import { backgroundMenu, columnsMenu, entryMenu } from '../lib/contextMenu';
@@ -11,7 +11,7 @@
   import { localeTag, t } from '../lib/i18n/index.svelte';
   import { setMetrics } from '../lib/panelKeys.svelte';
   import { isWindows } from '../lib/platform';
-  import { backgroundPointerDown, itemPointerDown } from '../lib/pointer';
+  import { backgroundPointerDown, canOpenContextMenu, itemPointerDown } from '../lib/pointer';
   import type { SideName } from '../lib/state/app.svelte';
   import { settings } from '../lib/state/settings.svelte';
   import type { Tab } from '../lib/state/tab.svelte';
@@ -135,8 +135,10 @@
 
   function onContext(e: MouseEvent, entry: Entry | null) {
     e.preventDefault();
-    if (entry && !(entry.flags & F.UP)) void entryMenu(tab);
-    else void backgroundMenu(tab);
+    if (canOpenContextMenu(e, entry)) {
+      if (entry && !(entry.flags & F.UP)) void entryMenu(tab);
+      else void backgroundMenu(tab);
+    }
   }
 </script>
 
@@ -208,7 +210,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="row"
-          class:alt={index % 2 === 1}
+          class:alt={settings.stripedRows && index % 2 === 1}
           class:cursor
           class:active
           class:marked
@@ -227,7 +229,7 @@
             <FileIcon entry={e} location={tab.location} size={16} />
             {#if e.groupOf}<span class="branch">↳</span>{/if}
             {#if tab.renaming === e.key}
-              <RenameInput value={e.name} isDir={e.isDir} onDone={(v) => (v === null ? (tab.renaming = null) : commitRename(tab, e, v))} />
+              <RenameInput value={e.name} isDir={e.isDir} onDone={(v) => (v === null ? (tab.renaming = null) : commitRename(tab, e, v))} onStep={(v, d) => renameStep(tab, e, v, d)} />
             {:else}
               <span class="ellipsis label" class:wrap={lines > 1} title={lines > 1 ? undefined : e.name.length > 40 ? e.name : undefined}>{vol ? vol.name : e.name}</span>
               {#if e.flags & F.CLOUD}<span class="cloudmark" title={t('cloud.onlineOnly')}><Cloud size={12} /></span>{/if}
@@ -308,9 +310,6 @@
     text-align: left;
     height: 100%;
   }
-  :global(:root[data-platform='windows']) .h {
-    font-size: 12px;
-  }
   .h.name {
     padding-left: 32px;
   }
@@ -372,16 +371,18 @@
     align-items: center;
     border-radius: var(--r-s);
     contain: strict;
+    color: var(--text-list);
+  }
+  .row .muted {
+    color: var(--text-list-2);
   }
   .row.alt {
     background: var(--bg-row-alt);
   }
-  .row.marked {
-    background: var(--mark-bg);
-    color: var(--mark-fg);
-  }
-  .row.marked .label {
-    font-weight: 600;
+  /* Marked: the whole row in the mark colour, background left alone. */
+  .row.marked,
+  .row.marked .muted {
+    color: var(--list-mark-fg);
   }
   .row.cursor {
     background: var(--cursor-bg-inactive);
@@ -394,6 +395,10 @@
   .row.cursor.active .muted {
     color: inherit;
     opacity: 0.85;
+  }
+  /* The cursor's background must not hide that its row is marked. */
+  .row.cursor.marked {
+    color: var(--list-mark-fg);
   }
   :global(:root[data-platform='windows']) .row.cursor.active::before {
     content: '';
