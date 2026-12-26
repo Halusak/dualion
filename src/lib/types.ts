@@ -209,12 +209,17 @@ export interface JobSnapshot {
   current: string;
   currentSize: number;
   currentDone: number;
+  /** How many files are being transferred at once (parallel workers). */
+  parallel: number;
   speed: number;
   eta: number | null;
   error: AppError | null;
   skipped: number;
   errors: number;
   prompt: Prompt | null;
+  /** Number of prompts raised so far; distinguishes a new question from a
+   *  snapshot that still carries the one just answered. */
+  promptSeq: number;
   created: number;
   started: number | null;
   finished: number | null;

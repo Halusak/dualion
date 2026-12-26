@@ -45,6 +45,16 @@ pub trait Vfs: Send + Sync {
     fn reader(&self, path: &str) -> AppResult<Box<dyn ReadStream + '_>>;
     fn writer(&self, path: &str) -> AppResult<Box<dyn WriteStream + '_>>;
     fn set_mtime(&self, path: &str, mtime: i64);
+    /// Drops what the file system remembers about `path` (remote listings are
+    /// cached for the length of a job); the next `stat` asks the server.
+    fn invalidate(&self, _path: &str) {}
+    /// A second handle for transferring files side by side (own connection,
+    /// shared caches). `None` when the file system cannot do it.
+    fn worker(&self) -> Option<Box<dyn Vfs>> {
+        None
+    }
+    /// Hangs up a handle from [`Vfs::worker`] once the job is done.
+    fn close(&self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -157,6 +167,9 @@ impl Vfs for LocalFs {
             let t = filetime::FileTime::from_system_time(crate::util::ms_to_system_time(mtime));
             let _ = filetime::set_file_mtime(path, t);
         }
+    }
+    fn worker(&self) -> Option<Box<dyn Vfs>> {
+        Some(Box::new(LocalFs))
     }
 }
 

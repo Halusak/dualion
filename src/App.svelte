@@ -4,6 +4,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { ask } from '@tauri-apps/plugin-dialog';
   import { onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { api } from './lib/api';
   import { buildMenu, handleKey, isTextTarget, run, runFromMenu } from './lib/commands';
   import { dropPaths } from './lib/dnd.svelte';
@@ -104,18 +105,23 @@
     sessionTimer = setTimeout(() => void api.storeSave('session', snap), 800);
   });
 
-  // Job prompts (conflicts, errors) open as dialogs.
-  const openPrompts = new Set<number>();
+  // Job prompts (conflicts, errors) open as dialogs. `promptSeq` tells a new
+  // question from a snapshot that still carries the one just answered, so the
+  // second conflict of an operation opens even if its snapshot arrives while
+  // the first dialog is still up.
+  const openPrompts = new SvelteSet<number>();
+  const answeredSeq = new Map<number, number>();
   async function showPrompt(job: JobSnapshot) {
     const p = job.prompt!;
     const answer = await openDialog<Answer>(p.kind === 'conflict' ? ConflictDialog : JobErrorDialog, { job, prompt: p });
+    answeredSeq.set(job.id, job.promptSeq);
     await api.jobAnswer(job.id, answer ?? { action: 'cancel' }).catch(() => {});
   }
   $effect(() => {
     for (const j of app.jobs) {
-      if (j.prompt && !openPrompts.has(j.id)) {
+      if (j.prompt && j.promptSeq !== answeredSeq.get(j.id) && !openPrompts.has(j.id)) {
         openPrompts.add(j.id);
-        void showPrompt(j).finally(() => setTimeout(() => openPrompts.delete(j.id), 300));
+        void showPrompt(j).finally(() => openPrompts.delete(j.id));
       }
     }
   });
@@ -178,6 +184,7 @@
     unlisteners.push(listen<JobSnapshot[]>('jobs', (e) => (app.jobs = e.payload)));
     unlisteners.push(
       listen<JobDone>('job-done', (e) => {
+        answeredSeq.delete(e.payload.id);
         const u = e.payload.undo ?? [];
         if (u.length) {
           const kind = { copy: 'copied', move: 'moved', delete: 'trashed', pack: 'packed', extract: 'extracted' }[e.payload.op];

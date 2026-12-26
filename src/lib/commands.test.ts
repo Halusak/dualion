@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { assignShortcut, command, commandForCombo, comboOf, keysOf, removeShortcut, resetShortcuts } from './commands';
+import { assignShortcut, command, commandForCombo, comboOf, handleKey, keysOf, removeShortcut, resetShortcuts } from './commands';
 import { settings } from './state/settings.svelte';
 
 const key = (init: Partial<KeyboardEvent>) =>
-  ({ metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: '', code: '', ...init }) as KeyboardEvent;
+  ({ metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: '', code: '', preventDefault: () => {}, ...init }) as KeyboardEvent;
 
 describe('keymap', () => {
   beforeEach(() => resetShortcuts());
@@ -34,5 +34,14 @@ describe('keymap', () => {
     expect(comboOf(key({ key: '+', code: 'Digit1', shiftKey: false }))).toBe('1');
     expect(comboOf(key({ key: 'z', code: 'KeyY' }))).toBe('Z');
     expect(comboOf(key({ key: 'å', code: 'KeyA', altKey: true }))).toBe('Alt+A');
+  });
+
+  // Ctrl becomes "Mod" on Windows and Linux; combos spelled "Ctrl+…" must
+  // still be found (Ctrl+B = branch view).
+  it('accepts both spellings of Ctrl off macOS', () => {
+    // No DOM in this environment; handleKey checks the focused element.
+    (globalThis as { HTMLElement?: unknown }).HTMLElement ??= class {};
+    expect(commandForCombo('Ctrl+B')?.id).toBe('branchView');
+    expect(handleKey(key({ key: 'b', code: 'KeyB', ctrlKey: true }))).toBe(true);
   });
 });

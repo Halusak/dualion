@@ -651,6 +651,7 @@ export const sk: Record<Key, string> & Record<string, string> = {
   'progress.background': 'Na pozadí',
   'progress.toQueue': 'Do fronty',
   'progress.total': 'Celkom',
+  'progress.parallel': '{n} súbory súčasne',
   'progress.close': 'Zavrieť',
   'jobs.st.queued': 'Čaká vo fronte',
   'jobs.st.scanning': 'Pripravuje sa…',

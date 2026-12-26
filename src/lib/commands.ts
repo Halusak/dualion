@@ -265,10 +265,10 @@ export function comboOf(e: KeyboardEvent): string {
   return parts.join('+');
 }
 
-/** Ctrl+Tab on Windows is "Mod+Tab" after normalization; accept both spellings. */
+/** Ctrl+Tab on Windows/Linux is "Mod+Tab" after normalization; accept both spellings. */
 function lookup(combo: string): Command | undefined {
   const b = bindings();
-  return b.get(combo) ?? (isWindows ? b.get(combo.replace(/^Mod\+/, 'Ctrl+')) : undefined);
+  return b.get(combo) ?? (!isMac ? b.get(combo.replace(/^Mod\+/, 'Ctrl+')) : undefined);
 }
 
 export function isTextTarget(el: EventTarget | null): boolean {

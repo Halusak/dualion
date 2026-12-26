@@ -649,6 +649,7 @@ export const cs: Record<Key, string> & Record<string, string> = {
   'progress.background': 'Na pozadí',
   'progress.toQueue': 'Do fronty',
   'progress.total': 'Celkem',
+  'progress.parallel': '{n} soubory současně',
   'progress.close': 'Zavřít',
   'jobs.st.queued': 'Čeká ve frontě',
   'jobs.st.scanning': 'Příprava…',

@@ -1,4 +1,7 @@
 //! Copy and move between any two file systems (local ↔ local, local ↔ FTP).
+//! Transfers that involve a remote run on several connections at once and
+//! read ahead in a second thread, so the round trips of one file overlap the
+//! transfer of the next.
 
 use super::vfs::{self, Meta, Vfs};
 use super::{ConflictChoice, ErrorChoice, FileBrief, JobCtx, JobOp, JobStatus};
@@ -6,10 +9,13 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::filter::NameFilter;
 use crate::location::Location;
 use crate::util;
+use parking_lot::{Condvar, Mutex};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 struct Item {
     src: String,
@@ -60,6 +66,8 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
     let mut pending = Vec::new();
     // Set once a rename reports another volume: from then on items are copied and deleted.
     let mut cross_device = false;
+    // Two sources may have the same name (branch view, search results).
+    let claims = Claims::default();
     if is_move && same_fs && filter.is_none() {
         ctx.set_status(JobStatus::Running);
         ctx.set_totals(0, work.len() as u64);
@@ -72,12 +80,19 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
                 continue;
             }
             let case_rename = dst_fs.is_local() && src.to_lowercase() == target.to_lowercase();
-            if !case_rename && dst_fs.stat(&target, false)?.is_some() {
+            let moved_there = claims.is_written(&target);
+            if moved_there {
+                dst_fs.invalidate(&target);
+            }
+            if moved_there || (!case_rename && dst_fs.stat(&target, false)?.is_some()) {
                 pending.push((src, name));
                 continue;
             }
             match src_fs.rename(&src, &target) {
-                Ok(()) => ctx.file_done(),
+                Ok(()) => {
+                    claims.set_written(&target);
+                    ctx.file_done();
+                }
                 Err(e) if e.code == ErrorCode::CrossesDevices => {
                     cross_device = true;
                     pending.push((src, name));
@@ -119,12 +134,14 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
     }
     ctx.set_status(JobStatus::Running);
 
-    // Execute
+    // Execute. Folders come first: they are cheap, their order matters and
+    // every file needs its folder to exist. Then the files, several at a time
+    // when a remote is involved.
     let follow = opts.follow_links;
     let mut skipped_dirs: Vec<String> = Vec::new();
     let mut made_dirs: HashSet<String> = HashSet::new();
     let mut src_dirs: Vec<String> = Vec::new();
-    let mut buf = vec![0u8; ctx.buffer_size()];
+    let mut files: Vec<&Item> = Vec::with_capacity(items.len());
 
     for item in &items {
         ctx.checkpoint()?;
@@ -134,10 +151,10 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
             }
             continue;
         }
-        let mut target = item.rel.iter().fold(dest_dir.clone(), |acc, part| dst_fs.join(&acc, part));
-        ctx.begin_file(&item.src, if item.meta.is_dir { 0 } else { item.meta.size });
+        let target = item.rel.iter().fold(dest_dir.clone(), |acc, part| dst_fs.join(&acc, part));
 
         if item.meta.is_dir && !(item.meta.is_link && !follow) {
+            ctx.begin_file(&item.src, 0);
             loop {
                 match ensure_dir_once(&*dst_fs, &target, &mut made_dirs) {
                     Ok(()) => break,
@@ -161,111 +178,57 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
                 let _ = ensure_dir_once(&*dst_fs, &parent, &mut made_dirs);
             }
         }
+        files.push(item);
+    }
 
-        // Conflict handling
-        let existing = match dst_fs.stat(&target, false) {
-            Ok(m) => m,
-            Err(e) => match ctx.handle_error(e)? {
-                ErrorChoice::Retry => dst_fs.stat(&target, false).ok().flatten(),
-                ErrorChoice::Skip => {
-                    ctx.skip(item.meta.size);
-                    continue;
-                }
-            },
-        };
-        let mut overwrite = false;
-        if let Some(t) = existing {
-            // The same file under another path (symlinked folder, /Volumes/Macintosh HD,
-            // hard link, mapped drive…): overwriting it would destroy the source.
-            let same_file = same_fs && dst_fs.is_local() && same_file::is_same_file(&item.src, &target).unwrap_or(false);
-            if same_fs && (same_file || same_path(&item.src, &target)) {
-                if is_move {
-                    ctx.skip(item.meta.size);
-                    continue;
-                }
-                target = unique_target(&*dst_fs, &target);
-            } else {
-                let source = FileBrief { path: item.src.clone(), size: item.meta.size, mtime: item.meta.mtime, is_dir: false };
-                let tb = FileBrief { path: target.clone(), size: t.size, mtime: t.mtime, is_dir: t.is_dir };
-                let fs_ref = &*dst_fs;
-                let tgt = target.clone();
-                match ctx.resolve_conflict(source, tb, || fs_ref.name(&unique_target(fs_ref, &tgt)))? {
-                    ConflictChoice::Skip => {
-                        ctx.skip(item.meta.size);
-                        continue;
-                    }
-                    ConflictChoice::RenameTo(name) => {
-                        let parent = dst_fs.parent(&target).unwrap_or_else(|| dest_dir.clone());
-                        target = dst_fs.join(&parent, &name);
-                        if dst_fs.stat(&target, false)?.is_some() {
-                            target = unique_target(&*dst_fs, &target);
-                        }
-                    }
-                    ConflictChoice::Overwrite => {
-                        if t.is_dir && !t.is_link {
-                            // A file cannot replace a folder; whatever the user answers, skip it.
-                            let e = AppError::new(ErrorCode::IsADirectory, "A folder with this name exists").with_path(&target);
-                            ctx.handle_error(e)?;
-                            ctx.skip(item.meta.size);
-                            continue;
-                        }
-                        overwrite = true;
-                    }
-                }
-            }
-        }
-
-        // Transfer (with retry)
-        let mut done = false;
-        loop {
-            let before = ctx_done_bytes(ctx);
-            let res = if is_move && same_fs && !cross_device {
-                if overwrite && !dst_fs.is_local() {
-                    let _ = dst_fs.remove_file(&target);
-                }
-                match src_fs.rename(&item.src, &target) {
-                    Ok(()) => {
-                        ctx.add_bytes(item.meta.size);
-                        Ok(true)
-                    }
-                    Err(e) if e.code == ErrorCode::CrossesDevices => {
-                        cross_device = true;
-                        continue;
-                    }
-                    Err(e) => Err(e),
-                }
-            } else {
-                transfer(ctx, &*src_fs, &*dst_fs, item, &target, overwrite, &mut buf).map(|_| false)
-            };
-            match res {
-                Ok(renamed) => {
-                    done = true;
-                    if is_move && !renamed {
-                        if let Err(e) = remove_source(ctx, &*src_fs, &item.src) {
-                            if e.is_cancelled() {
-                                return Err(e);
-                            }
-                        }
+    let exec = Exec {
+        ctx,
+        dest_dir: &dest_dir,
+        is_move,
+        same_fs,
+        cross_device: AtomicBool::new(cross_device),
+        failure: Mutex::new(None),
+        claims,
+    };
+    let next = AtomicUsize::new(0);
+    let workers = parallel_count(&*src_fs, &*dst_fs, same_fs, files.len());
+    if workers > 1 {
+        // One extra connection per worker; a server that refuses more just
+        // gets fewer of them.
+        let mut extra = Vec::new();
+        for _ in 1..workers {
+            match (src_fs.worker(), dst_fs.worker()) {
+                (Some(s), Some(d)) => extra.push((s, d)),
+                (s, d) => {
+                    // Only one side could spare a connection: hang it up again.
+                    for half in [s, d].into_iter().flatten() {
+                        half.close();
                     }
                     break;
                 }
-                Err(e) if e.is_cancelled() => return Err(e),
-                Err(e) => {
-                    let partial = ctx_done_bytes(ctx).saturating_sub(before);
-                    ctx.sub_bytes(partial);
-                    match ctx.handle_error(e)? {
-                        ErrorChoice::Retry => continue,
-                        ErrorChoice::Skip => break,
-                    }
-                }
             }
         }
-        if done {
-            ctx.file_done();
-        } else {
-            ctx.skip(item.meta.size);
+        std::thread::scope(|scope| {
+            for (i, (s, d)) in extra.iter().enumerate() {
+                let (exec, files, next) = (&exec, &files, &next);
+                scope.spawn(move || {
+                    super::set_slot(i + 1);
+                    run_files(exec, &**s, &**d, files, next);
+                });
+            }
+            run_files(&exec, &*src_fs, &*dst_fs, &files, &next);
+        });
+        for (s, d) in extra {
+            s.close();
+            d.close();
         }
+    } else {
+        run_files(&exec, &*src_fs, &*dst_fs, &files, &next);
     }
+    if let Some(e) = exec.failure.lock().take() {
+        return Err(e);
+    }
+    ctx.checkpoint()?;
 
     // Moves: remove emptied source folders, deepest first.
     for d in src_dirs.iter().rev() {
@@ -274,8 +237,236 @@ pub fn run(ctx: &JobCtx) -> AppResult<()> {
     Ok(())
 }
 
-fn ctx_done_bytes(ctx: &JobCtx) -> u64 {
-    ctx.job.snapshot_done_bytes()
+/// What the file loop needs to know, shared by all transfer workers.
+struct Exec<'a> {
+    ctx: &'a JobCtx<'a>,
+    dest_dir: &'a str,
+    is_move: bool,
+    same_fs: bool,
+    /// Set once a rename reports another volume: items are copied and deleted
+    /// from then on.
+    cross_device: AtomicBool,
+    /// First error that stops the whole job (anything the user was not asked
+    /// about); the other workers then run out of work.
+    failure: Mutex<Option<AppError>>,
+    claims: Claims,
+}
+
+/// Target paths taken by the transfer workers. Checking that a target is free
+/// and writing it must not overlap with another worker doing the same, or two
+/// sources of the same name silently overwrite each other. Names are compared
+/// without case, as on Windows and macOS; elsewhere that only costs a wait.
+#[derive(Default)]
+struct Claims {
+    /// Being checked or written right now.
+    busy: Mutex<HashSet<String>>,
+    freed: Condvar,
+    /// Written by this job: cached listings do not know their size and time.
+    written: Mutex<HashSet<String>>,
+}
+
+/// Holds one target; a worker never holds two (they could wait for each other).
+struct Claim<'a> {
+    claims: &'a Claims,
+    key: String,
+}
+
+impl Claims {
+    /// Waits until no other worker holds `target`, then takes it.
+    fn take(&self, ctx: &JobCtx, target: &str) -> AppResult<Claim<'_>> {
+        let key = target.to_lowercase();
+        loop {
+            ctx.checkpoint()?;
+            let mut busy = self.busy.lock();
+            if busy.insert(key.clone()) {
+                return Ok(Claim { claims: self, key });
+            }
+            // Wakes up now and then to notice a cancel.
+            self.freed.wait_for(&mut busy, Duration::from_millis(100));
+        }
+    }
+    fn is_written(&self, target: &str) -> bool {
+        self.written.lock().contains(&target.to_lowercase())
+    }
+    fn set_written(&self, target: &str) {
+        self.written.lock().insert(target.to_lowercase());
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.claims.busy.lock().remove(&self.key);
+        self.claims.freed.notify_all();
+    }
+}
+
+/// What is at `target` (claimed by the caller). Asks the server again for
+/// files this job wrote itself.
+fn stat_target(e: &Exec, fs: &dyn Vfs, target: &str) -> AppResult<Option<Meta>> {
+    if e.claims.is_written(target) {
+        fs.invalidate(target);
+    }
+    fs.stat(target, false)
+}
+
+/// Claims `target`, or the next free name when it is taken.
+fn claim_free<'a>(e: &'a Exec, fs: &dyn Vfs, target: &mut String) -> AppResult<Claim<'a>> {
+    loop {
+        let claim = e.claims.take(e.ctx, target)?;
+        if stat_target(e, fs, target)?.is_none() {
+            return Ok(claim);
+        }
+        drop(claim);
+        *target = unique_target(fs, target);
+    }
+}
+
+/// How many files to transfer at once. Only worth it when a remote is
+/// involved: there the per-file round trips (FTP opens a data connection for
+/// every file) dominate, while two threads on one disk only make it seek.
+const MAX_PARALLEL: usize = 4;
+
+fn parallel_count(src: &dyn Vfs, dst: &dyn Vfs, same_fs: bool, files: usize) -> usize {
+    if same_fs || (src.is_local() && dst.is_local()) || files < 2 {
+        return 1;
+    }
+    MAX_PARALLEL.min(files)
+}
+
+/// Takes files off the shared list until it runs out (or the job stops).
+fn run_files(e: &Exec, src_fs: &dyn Vfs, dst_fs: &dyn Vfs, files: &[&Item], next: &AtomicUsize) {
+    // Local copies read in big blocks; transfers that go through `pump` use
+    // the big buffer only for small files, the rest is pipelined.
+    let local = src_fs.is_local() && dst_fs.is_local();
+    let mut buf = vec![0u8; if local { e.ctx.buffer_size() } else { PIPELINE_CHUNK }];
+    loop {
+        if e.failure.lock().is_some() {
+            return;
+        }
+        let Some(item) = files.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
+        let r = e.ctx.checkpoint().and_then(|()| one_file(e, src_fs, dst_fs, item, &mut buf));
+        if let Err(err) = r {
+            let mut slot = e.failure.lock();
+            if slot.is_none() {
+                *slot = Some(err);
+            }
+            return;
+        }
+    }
+}
+
+/// Copies or moves one file, asking the user about conflicts and errors.
+/// Errors returned here end the job (cancel included).
+fn one_file(e: &Exec, src_fs: &dyn Vfs, dst_fs: &dyn Vfs, item: &Item, buf: &mut [u8]) -> AppResult<()> {
+    let ctx = e.ctx;
+    let mut target = item.rel.iter().fold(e.dest_dir.to_string(), |acc, part| dst_fs.join(&acc, part));
+    ctx.begin_file(&item.src, item.meta.size);
+
+    // Conflict handling. The claim is held until the file is written.
+    let mut claim = e.claims.take(ctx, &target)?;
+    let existing = match stat_target(e, dst_fs, &target) {
+        Ok(m) => m,
+        Err(err) => match ctx.handle_error(err)? {
+            ErrorChoice::Retry => stat_target(e, dst_fs, &target).ok().flatten(),
+            ErrorChoice::Skip => {
+                ctx.skip(item.meta.size);
+                return Ok(());
+            }
+        },
+    };
+    let mut overwrite = false;
+    if let Some(t) = existing {
+        // The same file under another path (symlinked folder, /Volumes/Macintosh HD,
+        // hard link, mapped drive…): overwriting it would destroy the source.
+        let same_file = e.same_fs && dst_fs.is_local() && same_file::is_same_file(&item.src, &target).unwrap_or(false);
+        if e.same_fs && (same_file || same_path(&item.src, &target)) {
+            if e.is_move {
+                ctx.skip(item.meta.size);
+                return Ok(());
+            }
+            drop(claim);
+            target = unique_target(dst_fs, &target);
+            claim = claim_free(e, dst_fs, &mut target)?;
+        } else {
+            let source = FileBrief { path: item.src.clone(), size: item.meta.size, mtime: item.meta.mtime, is_dir: false };
+            let tb = FileBrief { path: target.clone(), size: t.size, mtime: t.mtime, is_dir: t.is_dir };
+            let tgt = target.clone();
+            match ctx.resolve_conflict(source, tb, || dst_fs.name(&unique_target(dst_fs, &tgt)))? {
+                ConflictChoice::Skip => {
+                    ctx.skip(item.meta.size);
+                    return Ok(());
+                }
+                ConflictChoice::RenameTo(name) => {
+                    let parent = dst_fs.parent(&target).unwrap_or_else(|| e.dest_dir.to_string());
+                    drop(claim);
+                    target = dst_fs.join(&parent, &name);
+                    claim = claim_free(e, dst_fs, &mut target)?;
+                }
+                ConflictChoice::Overwrite => {
+                    if t.is_dir && !t.is_link {
+                        // A file cannot replace a folder; whatever the user answers, skip it.
+                        let err = AppError::new(ErrorCode::IsADirectory, "A folder with this name exists").with_path(&target);
+                        ctx.handle_error(err)?;
+                        ctx.skip(item.meta.size);
+                        return Ok(());
+                    }
+                    overwrite = true;
+                }
+            }
+        }
+    }
+
+    // Transfer (with retry)
+    let mut done = false;
+    loop {
+        let res = if e.is_move && e.same_fs && !e.cross_device.load(Ordering::Relaxed) {
+            if overwrite && !dst_fs.is_local() {
+                let _ = dst_fs.remove_file(&target);
+            }
+            match src_fs.rename(&item.src, &target) {
+                Ok(()) => {
+                    ctx.add_bytes(item.meta.size);
+                    Ok(true)
+                }
+                Err(err) if err.code == ErrorCode::CrossesDevices => {
+                    e.cross_device.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            transfer(ctx, src_fs, dst_fs, item, &target, overwrite, buf).map(|_| false)
+        };
+        match res {
+            Ok(renamed) => {
+                done = true;
+                if e.is_move && !renamed {
+                    if let Err(err) = remove_source(ctx, src_fs, &item.src) {
+                        if err.is_cancelled() {
+                            return Err(err);
+                        }
+                    }
+                }
+                break;
+            }
+            Err(err) if err.is_cancelled() => return Err(err),
+            Err(err) => {
+                ctx.sub_bytes(ctx.file_bytes());
+                match ctx.handle_error(err)? {
+                    ErrorChoice::Retry => continue,
+                    ErrorChoice::Skip => break,
+                }
+            }
+        }
+    }
+    e.claims.set_written(&target);
+    drop(claim);
+    if done {
+        ctx.file_done();
+    } else {
+        ctx.skip(item.meta.size);
+    }
+    Ok(())
 }
 
 fn remove_source(ctx: &JobCtx, fs: &dyn Vfs, path: &str) -> AppResult<()> {
@@ -421,7 +612,7 @@ fn transfer(
             return Err(e);
         }
     };
-    let res = pump(ctx, &mut *reader, &mut *writer, buf, &item.src, target);
+    let res = pump(ctx, &mut *reader, &mut *writer, buf, item.meta.size, &item.src, target);
     match res {
         Ok(()) => {
             writer.finish()?;
@@ -430,6 +621,9 @@ fn transfer(
                 dst_fs.set_mtime(target, item.meta.mtime);
             }
             if opts.verify {
+                // Ask the server, not the cached listing (the size we put
+                // there when the file was created is unknown).
+                dst_fs.invalidate(target);
                 if let Ok(Some(m)) = dst_fs.stat(target, false) {
                     if m.size != item.meta.size {
                         return Err(AppError::new(ErrorCode::VerifyFailed, "Size mismatch after transfer").with_path(target));
@@ -447,7 +641,60 @@ fn transfer(
     }
 }
 
-fn pump(ctx: &JobCtx, r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], src: &str, dst: &str) -> AppResult<()> {
+/// Files from this size up are read in a second thread; below it the extra
+/// buffers cost more than the overlap saves.
+const PIPELINE_MIN: u64 = 1 << 20;
+/// Handed from the reader to the writer; also the write size and how often
+/// progress moves.
+const PIPELINE_CHUNK: usize = 256 * 1024;
+const PIPELINE_BUFS: usize = 4;
+
+/// Copies a stream, reading ahead in a second thread so that the network does
+/// not sit idle while the disk works (and the other way round). Progress and
+/// errors stay on the calling thread: it is the one writing.
+fn pump<R: Read + Send>(ctx: &JobCtx, mut r: R, w: &mut dyn Write, buf: &mut [u8], size: u64, src: &str, dst: &str) -> AppResult<()> {
+    if size < PIPELINE_MIN {
+        return pump_plain(ctx, &mut r, w, buf, src, dst);
+    }
+    type Chunk = std::io::Result<(Vec<u8>, usize)>;
+    let (full_tx, full_rx) = std::sync::mpsc::sync_channel::<Chunk>(1);
+    let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    for _ in 0..PIPELINE_BUFS {
+        let _ = free_tx.send(vec![0u8; PIPELINE_CHUNK]);
+    }
+    // `move`: the channel ends must be dropped when the loop below stops early
+    // (cancel, write error), or the reading thread would wait for them forever.
+    std::thread::scope(move |scope| {
+        scope.spawn(move || {
+            // Ends when the writer drops its end (error, cancel) or at EOF.
+            while let Ok(mut b) = free_rx.recv() {
+                match read_full(&mut r, &mut b) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let short = n < b.len();
+                        if full_tx.send(Ok((b, n))).is_err() || short {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = full_tx.send(Err(e));
+                        break;
+                    }
+                }
+            }
+        });
+        loop {
+            ctx.checkpoint()?;
+            let Ok(chunk) = full_rx.recv() else { return Ok(()) };
+            let (b, n) = chunk.map_err(|e| AppError::io(e, src))?;
+            w.write_all(&b[..n]).map_err(|e| AppError::io(e, dst))?;
+            ctx.add_bytes(n as u64);
+            let _ = free_tx.send(b);
+        }
+    })
+}
+
+fn pump_plain(ctx: &JobCtx, r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], src: &str, dst: &str) -> AppResult<()> {
     loop {
         ctx.checkpoint()?;
         let n = match r.read(buf) {
@@ -459,6 +706,20 @@ fn pump(ctx: &JobCtx, r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], src: 
         w.write_all(&buf[..n]).map_err(|e| AppError::io(e, dst))?;
         ctx.add_bytes(n as u64);
     }
+}
+
+/// Reads until `buf` is full or the stream ends.
+fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
 }
 
 fn copy_symlink(src: &Path, dst: &Path, overwrite: bool) -> AppResult<()> {

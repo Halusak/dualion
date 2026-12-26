@@ -651,6 +651,7 @@ export const uk: Record<Key, string> & Record<string, string> = {
   'progress.background': 'У фоні',
   'progress.toQueue': 'До черги',
   'progress.total': 'Загалом',
+  'progress.parallel': '{n} файли одночасно',
   'progress.close': 'Закрити',
   'jobs.st.queued': 'Чекає в черзі',
   'jobs.st.scanning': 'Підготовка…',
